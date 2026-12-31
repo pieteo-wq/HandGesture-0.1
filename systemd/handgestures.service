@@ -1,0 +1,13 @@
+[Unit]
+Description=HandGestures Wayland Webcam Mouse Service
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/Projects/HandGestures/.venv/bin/handgestures run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

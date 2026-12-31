@@ -1,0 +1,12 @@
+[Unit]
+Description=scrcpy headless USB camera to v4l2loopback
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/scrcpy --video-source=camera --camera-facing=front --camera-size=640x480 --v4l2-sink=/dev/video0 --no-window --no-audio
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
