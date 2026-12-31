@@ -100,3 +100,6 @@ scroll_edge_speed = 720.0
 ```bash
 uv run pytest -v
 ```
+## AI note
+
+This tool was built with AI assistance
