@@ -7,6 +7,7 @@ on:
     branches: ["main"]
   schedule:
     - cron: "30 1 * * 1"
+  workflow_dispatch:
 
 permissions:
   security-events: write
@@ -21,24 +22,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libudev-dev libv4l-dev \
-            libwayland-dev libxkbcommon-dev \
-            libx11-dev libxcb1-dev
-
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: rust
-          build-mode: manual
-
-      - name: Build Rust project
-        run: cargo build --release
+          build-mode: none
 
       - name: Analyze
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:rust"
