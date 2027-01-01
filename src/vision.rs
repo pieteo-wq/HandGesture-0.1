@@ -9,7 +9,7 @@ use v4l::video::Capture;
 use v4l::{Device, FourCC};
 
 use crate::config::{CameraConfig, CameraSource};
-use crate::gestures::{Landmark, MIDDLE_MCP, WRIST};
+use crate::gestures::{Landmark, MIDDLE_MCP, PINKY_MCP, THUMB_MCP, THUMB_TIP, WRIST};
 
 pub struct FrameData {
     pub rgb: RgbImage,
@@ -247,30 +247,34 @@ impl HandTracker {
         self.left_roi = None;
         self.right_roi = None;
 
-        // Spatial Left/Right assignment (in mirrored view: x < 0.5 = Left, x >= 0.5 = Right;
-        // when 2 hands are present, leftmost = Left, rightmost = Right).
-        match tracked.len() {
-            0 => (None, None),
-            1 => {
-                let (roi, lms) = tracked.into_iter().next().unwrap();
-                if roi.cx < w * 0.5 {
-                    self.left_roi = Some(roi);
-                    (Some(lms), None)
-                } else {
-                    self.right_roi = Some(roi);
-                    (None, Some(lms))
+        // Classify Left vs Right by thumb side relative to the palm (rotation & position invariant).
+        let mut left_res: Option<(HandRoi, Vec<Landmark>, f32)> = None;
+        let mut right_res: Option<(HandRoi, Vec<Landmark>, f32)> = None;
+
+        for (roi, lms) in tracked {
+            let score = thumb_side_score(&lms, self.cfg.flip_horizontal);
+            if score < 0.0 {
+                // Right hand
+                if right_res.as_ref().is_none_or(|r| score.abs() > r.2) {
+                    right_res = Some((roi, lms, score.abs()));
+                }
+            } else {
+                // Left hand
+                if left_res.as_ref().is_none_or(|l| score.abs() > l.2) {
+                    left_res = Some((roi, lms, score.abs()));
                 }
             }
-            _ => {
-                tracked.sort_by(|a, b| a.0.cx.total_cmp(&b.0.cx));
-                let mut iter = tracked.into_iter();
-                let (l_roi, l_lms) = iter.next().unwrap();
-                let (r_roi, r_lms) = iter.next().unwrap();
-                self.left_roi = Some(l_roi);
-                self.right_roi = Some(r_roi);
-                (Some(l_lms), Some(r_lms))
-            }
         }
+
+        let left_out = left_res.map(|(roi, lms, _)| {
+            self.left_roi = Some(roi);
+            lms
+        });
+        let right_out = right_res.map(|(roi, lms, _)| {
+            self.right_roi = Some(roi);
+            lms
+        });
+        (left_out, right_out)
     }
 
     fn detect_palm_rois(&mut self, rgb: &RgbImage, max_hands: usize) -> Vec<HandRoi> {
@@ -417,6 +421,22 @@ impl HandTracker {
         }
 
         Some(lms)
+    }
+}
+
+/// Negative = Right hand, Positive = Left hand, based on which side of the palm the thumb sits on.
+fn thumb_side_score(lms: &[Landmark], flip_horizontal: bool) -> f32 {
+    let ux = lms[MIDDLE_MCP][0] - lms[WRIST][0];
+    let uy = lms[MIDDLE_MCP][1] - lms[WRIST][1];
+    let thumb_x = 0.5 * (lms[THUMB_MCP][0] + lms[THUMB_TIP][0]);
+    let thumb_y = 0.5 * (lms[THUMB_MCP][1] + lms[THUMB_TIP][1]);
+    let vx = thumb_x - lms[PINKY_MCP][0];
+    let vy = thumb_y - lms[PINKY_MCP][1];
+    let cross = ux * vy - uy * vx;
+    if flip_horizontal {
+        cross
+    } else {
+        -cross
     }
 }
 
@@ -586,5 +606,26 @@ mod tests {
         assert_eq!(kept.len(), 2);
         assert!((kept[0].cx - 150.0).abs() < 1e-3);
         assert!((kept[1].cx - 480.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn thumb_side_distinguishes_left_and_right_anywhere_on_screen() {
+        let mut right_hand = vec![[0.2, 0.5, 0.0]; 21];
+        right_hand[WRIST] = [0.2, 0.7, 0.0];
+        right_hand[MIDDLE_MCP] = [0.2, 0.5, 0.0];
+        right_hand[PINKY_MCP] = [0.26, 0.52, 0.0];
+        right_hand[THUMB_MCP] = [0.14, 0.56, 0.0];
+        right_hand[THUMB_TIP] = [0.10, 0.50, 0.0];
+        // Even on the far left of the screen (x=0.2), thumb on left => Right hand (< 0)
+        assert!(thumb_side_score(&right_hand, true) < 0.0);
+
+        let mut left_hand = vec![[0.8, 0.5, 0.0]; 21];
+        left_hand[WRIST] = [0.8, 0.7, 0.0];
+        left_hand[MIDDLE_MCP] = [0.8, 0.5, 0.0];
+        left_hand[PINKY_MCP] = [0.74, 0.52, 0.0];
+        left_hand[THUMB_MCP] = [0.86, 0.56, 0.0];
+        left_hand[THUMB_TIP] = [0.90, 0.50, 0.0];
+        // Even on the far right of the screen (x=0.8), thumb on right => Left hand (> 0)
+        assert!(thumb_side_score(&left_hand, true) > 0.0);
     }
 }
