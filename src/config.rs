@@ -50,10 +50,10 @@ pub struct ActiveBoxConfig {
 impl Default for ActiveBoxConfig {
     fn default() -> Self {
         Self {
-            left: 0.0625,
-            right: 0.9375,
-            top: 0.0833,
-            bottom: 0.9167,
+            left: 0.09375,
+            right: 0.90625,
+            top: 0.125,
+            bottom: 0.875,
         }
     }
 }
