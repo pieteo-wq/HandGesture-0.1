@@ -159,6 +159,26 @@ impl Default for PreviewConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SnapConfig {
+    pub enabled: bool,
+    pub snap_radius_px: f32,
+    pub release_radius_px: f32,
+    pub refresh_ms: u64,
+}
+
+impl Default for SnapConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            snap_radius_px: 15.0,
+            release_radius_px: 30.0,
+            refresh_ms: 250,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -167,6 +187,7 @@ pub struct AppConfig {
     pub one_euro: OneEuroConfig,
     pub gestures: GestureConfig,
     pub preview: PreviewConfig,
+    pub snap: SnapConfig,
     pub start_paused: bool,
 }
 
