@@ -50,10 +50,10 @@ pub struct ActiveBoxConfig {
 impl Default for ActiveBoxConfig {
     fn default() -> Self {
         Self {
-            left: 0.20,
-            right: 0.80,
-            top: 0.20,
-            bottom: 0.75,
+            left: 0.0625,
+            right: 0.9375,
+            top: 0.0833,
+            bottom: 0.9167,
         }
     }
 }
@@ -151,8 +151,8 @@ impl Default for PreviewConfig {
             enabled: true,
             width: 260,
             height: 195,
-            margin_x: 40,
-            margin_y: 40,
+            margin_x: 16,
+            margin_y: 48,
             borderless: true,
             topmost: true,
         }
