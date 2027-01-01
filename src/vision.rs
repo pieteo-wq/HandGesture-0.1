@@ -25,12 +25,6 @@ struct HandRoi {
     rotation: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum HandSide {
-    Left,
-    Right,
-}
-
 pub fn default_models_dir() -> PathBuf {
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -219,54 +213,64 @@ impl HandTracker {
     fn track_hands(&mut self, rgb: &RgbImage) -> (Option<Vec<Landmark>>, Option<Vec<Landmark>>) {
         let w = rgb.width() as f32;
         let h = rgb.height() as f32;
-        let mut left_lms = None;
-        let mut right_lms = None;
+        let mut tracked: Vec<(HandRoi, Vec<Landmark>)> = Vec::with_capacity(2);
 
         // Track existing ROIs first
-        if let Some(roi) = self.left_roi {
-            if let Some((lms, _side)) = self.infer_landmarks(rgb, roi) {
-                self.left_roi = Some(roi_from_landmarks(&lms, w, h));
-                left_lms = Some(lms);
-            } else {
-                self.left_roi = None;
-            }
-        }
-        if let Some(roi) = self.right_roi {
-            if let Some((lms, _side)) = self.infer_landmarks(rgb, roi) {
-                self.right_roi = Some(roi_from_landmarks(&lms, w, h));
-                right_lms = Some(lms);
-            } else {
-                self.right_roi = None;
+        for existing in [self.left_roi, self.right_roi].into_iter().flatten() {
+            if let Some(lms) = self.infer_landmarks(rgb, existing) {
+                let next_roi = roi_from_landmarks(&lms, w, h);
+                if tracked.iter().all(|(r, _)| roi_iou(*r, next_roi) < 0.35) {
+                    tracked.push((next_roi, lms));
+                }
             }
         }
 
         // If fewer than 2 hands are tracked, run palm detector to pick up newly entered hands
-        if left_lms.is_none() || right_lms.is_none() {
+        if tracked.len() < 2 {
             let detected = self.detect_palm_rois(rgb, 2);
             for roi in detected {
-                let overlaps_left = self.left_roi.is_some_and(|lr| roi_iou(lr, roi) > 0.25);
-                let overlaps_right = self.right_roi.is_some_and(|rr| roi_iou(rr, roi) > 0.25);
-                if overlaps_left || overlaps_right {
+                if tracked.iter().any(|(r, _)| roi_iou(*r, roi) > 0.25) {
                     continue;
                 }
-                if let Some((lms, side)) = self.infer_landmarks(rgb, roi) {
+                if let Some(lms) = self.infer_landmarks(rgb, roi) {
                     let next_roi = roi_from_landmarks(&lms, w, h);
-                    match side {
-                        HandSide::Left if left_lms.is_none() => {
-                            self.left_roi = Some(next_roi);
-                            left_lms = Some(lms);
+                    if tracked.iter().all(|(r, _)| roi_iou(*r, next_roi) < 0.35) {
+                        tracked.push((next_roi, lms));
+                        if tracked.len() >= 2 {
+                            break;
                         }
-                        HandSide::Right if right_lms.is_none() => {
-                            self.right_roi = Some(next_roi);
-                            right_lms = Some(lms);
-                        }
-                        _ => {}
                     }
                 }
             }
         }
 
-        (left_lms, right_lms)
+        self.left_roi = None;
+        self.right_roi = None;
+
+        // Spatial Left/Right assignment (in mirrored view: x < 0.5 = Left, x >= 0.5 = Right;
+        // when 2 hands are present, leftmost = Left, rightmost = Right).
+        match tracked.len() {
+            0 => (None, None),
+            1 => {
+                let (roi, lms) = tracked.into_iter().next().unwrap();
+                if roi.cx < w * 0.5 {
+                    self.left_roi = Some(roi);
+                    (Some(lms), None)
+                } else {
+                    self.right_roi = Some(roi);
+                    (None, Some(lms))
+                }
+            }
+            _ => {
+                tracked.sort_by(|a, b| a.0.cx.total_cmp(&b.0.cx));
+                let mut iter = tracked.into_iter();
+                let (l_roi, l_lms) = iter.next().unwrap();
+                let (r_roi, r_lms) = iter.next().unwrap();
+                self.left_roi = Some(l_roi);
+                self.right_roi = Some(r_roi);
+                (Some(l_lms), Some(r_lms))
+            }
+        }
     }
 
     fn detect_palm_rois(&mut self, rgb: &RgbImage, max_hands: usize) -> Vec<HandRoi> {
@@ -353,7 +357,7 @@ impl HandTracker {
         nms_rois(candidates, max_hands, 0.35)
     }
 
-    fn infer_landmarks(&mut self, rgb: &RgbImage, roi: HandRoi) -> Option<(Vec<Landmark>, HandSide)> {
+    fn infer_landmarks(&mut self, rgb: &RgbImage, roi: HandRoi) -> Option<Vec<Landmark>> {
         let lm_session = self.landmark_session.as_mut()?;
         let w = rgb.width() as f32;
         let h = rgb.height() as f32;
@@ -402,25 +406,6 @@ impl HandTracker {
             }
         }
 
-        let mut side = HandSide::Right;
-        if outputs.len() > 2 {
-            if let Ok((_h_shape, h_slice)) = outputs[2].try_extract_tensor::<f32>() {
-                if let Some(&raw_hand) = h_slice.first() {
-                    let hand_prob = if !(0.0..=1.0).contains(&raw_hand) {
-                        sigmoid(raw_hand)
-                    } else {
-                        raw_hand
-                    };
-                    let is_right = if self.cfg.flip_horizontal {
-                        hand_prob < 0.5
-                    } else {
-                        hand_prob >= 0.5
-                    };
-                    side = if is_right { HandSide::Right } else { HandSide::Left };
-                }
-            }
-        }
-
         let mut lms = Vec::with_capacity(21);
         for i in 0..21 {
             let dx = (slice[i * 3] - half) * scale;
@@ -431,7 +416,7 @@ impl HandTracker {
             lms.push([ix / w, iy / h, iz]);
         }
 
-        Some((lms, side))
+        Some(lms)
     }
 }
 

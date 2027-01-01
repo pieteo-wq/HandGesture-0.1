@@ -153,7 +153,11 @@ impl HandPinchState {
         };
 
         let start = *self.pending_since.get_or_insert(t);
-        if (t - start) >= gcfg.pinch_confirm_seconds && (t - self.last_trigger_t) >= cooldown {
+        let clear_index = finger == PinchFinger::Index
+            && mid_ratio >= gcfg.middle_pinch_down
+            && ring_ratio >= gcfg.right_pinch_down;
+        let settled = clear_index || (t - start) >= gcfg.pinch_confirm_seconds;
+        if settled && (t - self.last_trigger_t) >= cooldown {
             self.active = Some(finger);
             self.pending_since = None;
             self.last_trigger_t = t;
@@ -414,13 +418,13 @@ impl GestureEngine {
             });
         }
 
-        // Two-finger horizontal swipe (index + middle extended, ring + pinky curled) -> Workspace switch
+        // Two-finger horizontal swipe (index + middle extended, ring + pinky not extended) -> Workspace switch
         let two_fingers = is_finger_extended(l, INDEX_TIP, INDEX_PIP)
             && is_finger_extended(l, MIDDLE_TIP, MIDDLE_PIP)
-            && is_finger_curled(l, RING_TIP, RING_PIP)
-            && is_finger_curled(l, PINKY_TIP, PINKY_PIP)
+            && !is_finger_extended(l, RING_TIP, RING_PIP)
+            && !is_finger_extended(l, PINKY_TIP, PINKY_PIP)
             && idx_ratio > self.gcfg.left_pinch_up
-            && mid_ratio > self.gcfg.left_pinch_up;
+            && mid_ratio > self.gcfg.middle_pinch_up;
 
         if two_fingers {
             let x = 0.5 * (l[INDEX_TIP][0] + l[MIDDLE_TIP][0]);
@@ -651,10 +655,9 @@ mod tests {
         let mut eng = make_engine(false);
         let mut lm = base_hand();
 
-        // Thumb + Index -> single left click after 45ms settle (no drag held)
+        // Thumb + Index -> single left click immediately (0ms, no drag held)
         lm[THUMB_TIP] = [0.45, 0.31, 0.0];
-        eng.process_hands(None, Some(&lm), 1.00);
-        let act = eng.process_hands(None, Some(&lm), 1.05);
+        let act = eng.process_hands(None, Some(&lm), 1.00);
         assert!(act.left_click);
         assert!(!act.left_drag_held);
         assert_eq!(act.gesture_name, "LEFT_CLICK");
@@ -721,10 +724,9 @@ mod tests {
         let mut eng = make_engine(false);
         let mut left = base_hand();
 
-        // Thumb + Index -> GNOME Overview
+        // Thumb + Index -> GNOME Overview immediately
         left[THUMB_TIP] = [0.45, 0.31, 0.0];
-        eng.process_hands(Some(&left), None, 1.00);
-        let a1 = eng.process_hands(Some(&left), None, 1.05);
+        let a1 = eng.process_hands(Some(&left), None, 1.00);
         assert_eq!(a1.shortcut, Some(ShortcutAction::GnomeOverview));
 
         // Release, then Thumb + Middle -> Browser Back
