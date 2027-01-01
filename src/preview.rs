@@ -81,6 +81,16 @@ impl PreviewWindow {
         })
     }
 
+    pub fn screen_size(&self) -> Option<(f32, f32)> {
+        let monitor = self.window.current_monitor()?;
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        Some((
+            (size.width as f64 / scale) as f32,
+            (size.height as f64 / scale) as f32,
+        ))
+    }
+
     pub fn render(
         &mut self,
         rgb: &RgbImage,

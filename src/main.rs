@@ -3,6 +3,7 @@ mod daemon;
 mod filters;
 mod gestures;
 mod preview;
+mod snap;
 mod uinput;
 mod vision;
 

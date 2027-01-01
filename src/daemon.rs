@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::config::AppConfig;
 use crate::gestures::GestureEngine;
 use crate::preview::PreviewWindow;
+use crate::snap::{spawn_atspi_watcher, SnapSolver, WidgetRect};
 use crate::uinput::UInputMouse;
 use crate::vision::HandTracker;
 
@@ -83,6 +84,18 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
         None
     };
 
+    let (snap_widgets, snap_handle) = if cfg.snap.enabled {
+        let (w, h) = spawn_atspi_watcher(cfg.snap.refresh_ms, Arc::clone(&stop));
+        (w, Some(h))
+    } else {
+        (Arc::new(std::sync::RwLock::new(Vec::<WidgetRect>::new())), None)
+    };
+    let (screen_w, screen_h) = preview
+        .as_ref()
+        .and_then(|p| p.screen_size())
+        .unwrap_or((1920.0, 1080.0));
+    let mut snap_solver = SnapSolver::new(cfg.snap.clone(), screen_w, screen_h, snap_widgets);
+
     let start_instant = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let cam_paused = state.lock().unwrap().camera_paused;
@@ -105,7 +118,7 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
         };
 
         let now = start_instant.elapsed().as_secs_f64();
-        let action = {
+        let mut action = {
             let mut st = state.lock().unwrap();
             let act = st
                 .engine
@@ -113,6 +126,14 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
             st.last_gesture = act.gesture_name;
             act
         };
+
+        if !action.left_drag_held {
+            if let Some(xy) = action.cursor_xy {
+                action.cursor_xy = Some(snap_solver.apply(xy));
+            }
+        } else {
+            snap_solver.clear_lock();
+        }
 
         let _ = mouse.apply(&action);
 
@@ -132,6 +153,9 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
     tracker.close();
     let _ = mouse.release_buttons();
     let _ = ipc_handle.join();
+    if let Some(h) = snap_handle {
+        let _ = h.join();
+    }
     Ok(())
 }
 
