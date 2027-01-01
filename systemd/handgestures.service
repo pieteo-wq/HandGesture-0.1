@@ -5,7 +5,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/Projects/HandGestures/.venv/bin/handgestures run
+ExecStart=%h/.local/bin/handgestures run
 Restart=on-failure
 RestartSec=3
 
