@@ -2,8 +2,9 @@ use image::{imageops::FilterType, RgbImage};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{Event, WindowEvent};
+use winit::event::{Event, KeyEvent, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::platform::x11::{EventLoopBuilderExtX11, WindowAttributesExtX11, WindowType};
 use winit::window::{Window, WindowAttributes, WindowLevel};
@@ -138,8 +139,25 @@ impl PreviewWindow {
         self.event_loop.pump_events(Some(std::time::Duration::ZERO), |ev, target| {
             target.set_control_flow(ControlFlow::Poll);
             if let Event::WindowEvent { event, .. } = ev {
-                if matches!(event, WindowEvent::CloseRequested) {
-                    *closed_flag = true;
+                match event {
+                    WindowEvent::CloseRequested => *closed_flag = true,
+                    WindowEvent::KeyboardInput {
+                        event:
+                            KeyEvent {
+                                logical_key: Key::Named(NamedKey::Escape),
+                                ..
+                            },
+                        ..
+                    } => *closed_flag = true,
+                    WindowEvent::KeyboardInput {
+                        event:
+                            KeyEvent {
+                                logical_key: Key::Character(ref s),
+                                ..
+                            },
+                        ..
+                    } if s.eq_ignore_ascii_case("q") => *closed_flag = true,
+                    _ => {}
                 }
             }
         });
