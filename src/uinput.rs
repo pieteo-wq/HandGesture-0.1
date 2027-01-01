@@ -26,6 +26,7 @@ impl UInputMouse {
         keys.insert(Key::KEY_LEFTALT);
         keys.insert(Key::KEY_LEFT);
         keys.insert(Key::KEY_RIGHT);
+        keys.insert(Key::KEY_SYSRQ);
 
         let mut rels = AttributeSet::<RelativeAxisType>::new();
         rels.insert(RelativeAxisType::REL_WHEEL);
@@ -182,6 +183,7 @@ impl UInputMouse {
             ShortcutAction::WorkspaceNext => {
                 self.send_combo(&[Key::KEY_LEFTCTRL, Key::KEY_LEFTALT], Key::KEY_RIGHT)
             }
+            ShortcutAction::Screenshot => self.tap_key(Key::KEY_SYSRQ),
         }
     }
 

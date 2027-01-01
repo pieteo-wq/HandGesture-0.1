@@ -127,7 +127,7 @@ impl Default for GestureConfig {
             zoom_sensitivity: 1200.0,
             scroll_center_deadzone: 0.15,
             scroll_edge_speed: 720.0,
-            fist_toggle_seconds: 0.8,
+            fist_toggle_seconds: 1.0,
             fist_cooldown_seconds: 0.6,
         }
     }
@@ -151,8 +151,8 @@ impl Default for PreviewConfig {
             enabled: true,
             width: 260,
             height: 195,
-            margin_x: 16,
-            margin_y: 48,
+            margin_x: 40,
+            margin_y: 40,
             borderless: true,
             topmost: true,
         }
