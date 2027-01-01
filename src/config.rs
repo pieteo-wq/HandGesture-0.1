@@ -60,6 +60,9 @@ pub struct ActiveBoxConfig {
     pub right: f32,
     pub top: f32,
     pub bottom: f32,
+    /// Invisible inward buffer inside the visible active box: cursor reaches screen edges
+    /// at (border + buffer_margin), while gestures remain active up to the visible border.
+    pub buffer_margin: f32,
 }
 
 impl Default for ActiveBoxConfig {
@@ -69,22 +72,27 @@ impl Default for ActiveBoxConfig {
             right: 0.90625,
             top: 0.125,
             bottom: 0.875,
+            buffer_margin: 0.04,
         }
     }
 }
 
 impl ActiveBoxConfig {
-    /// Return true if (x, y) is inside the active box borders.
+    /// Return true if (x, y) is inside the visible active box borders (including buffer zone).
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
     }
 
-    /// Map a normalized camera point into clamped [0.0, 1.0] screen coordinates.
+    /// Map a normalized camera point inside the inner buffer zone into clamped [0.0, 1.0] screen coordinates.
     pub fn map_point(&self, x: f32, y: f32) -> (f32, f32) {
-        let width = (self.right - self.left).max(1e-4);
-        let height = (self.bottom - self.top).max(1e-4);
-        let nx = ((x - self.left) / width).clamp(0.0, 1.0);
-        let ny = ((y - self.top) / height).clamp(0.0, 1.0);
+        let buf = self.buffer_margin.max(0.0);
+        let inner_left = self.left + buf;
+        let inner_right = (self.right - buf).max(inner_left + 1e-4);
+        let inner_top = self.top + buf;
+        let inner_bottom = (self.bottom - buf).max(inner_top + 1e-4);
+
+        let nx = ((x - inner_left) / (inner_right - inner_left)).clamp(0.0, 1.0);
+        let ny = ((y - inner_top) / (inner_bottom - inner_top)).clamp(0.0, 1.0);
         (nx, ny)
     }
 }
@@ -272,9 +280,12 @@ mod tests {
             right: 0.8,
             top: 0.2,
             bottom: 0.7,
+            buffer_margin: 0.05,
         };
-        assert_eq!(box_cfg.map_point(0.0, 0.0), (0.0, 0.0));
-        assert_eq!(box_cfg.map_point(1.0, 1.0), (1.0, 1.0));
+        assert!(box_cfg.contains(0.22, 0.22)); // inside buffer zone
+        assert_eq!(box_cfg.map_point(0.25, 0.25), (0.0, 0.0)); // inner buffer edge
+        assert_eq!(box_cfg.map_point(0.22, 0.22), (0.0, 0.0)); // clamped inside buffer
+        assert_eq!(box_cfg.map_point(0.75, 0.65), (1.0, 1.0));
         let (nx, ny) = box_cfg.map_point(0.5, 0.45);
         assert!((nx - 0.5).abs() < 1e-5);
         assert!((ny - 0.5).abs() < 1e-5);

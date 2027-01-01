@@ -679,6 +679,7 @@ mod tests {
                 right: 0.8,
                 top: 0.2,
                 bottom: 0.8,
+                buffer_margin: 0.0,
             },
             OneEuroConfig::default(),
             start_paused,
@@ -914,5 +915,40 @@ mod tests {
         l[THUMB_TIP] = [0.45, 0.31, 0.0];
         let a_left_out = eng.process_hands(Some(&l), None, 0.2);
         assert_eq!(a_left_out.shortcut, None);
+    }
+
+    #[test]
+    fn buffer_zone_reaches_screen_edge_early_and_keeps_clicks_active() {
+        let mut eng = GestureEngine::new(
+            GestureConfig::default(),
+            ActiveBoxConfig {
+                left: 0.2,
+                right: 0.8,
+                top: 0.2,
+                bottom: 0.8,
+                buffer_margin: 0.05,
+            },
+            OneEuroConfig::default(),
+            false,
+        );
+        let mut r = base_hand();
+
+        // Shift whole hand so MIDDLE_MCP sits inside invisible buffer zone (x=0.22, y=0.22):
+        // cursor is clamped at screen edge 0.0 AND click still works!
+        let dx = 0.22 - r[MIDDLE_MCP][0];
+        let dy = 0.22 - r[MIDDLE_MCP][1];
+        for p in &mut r {
+            p[0] += dx;
+            p[1] += dy;
+        }
+        r[THUMB_TIP] = [r[INDEX_TIP][0], r[INDEX_TIP][1] + 0.01, 0.0];
+        let act = eng.process_hands(None, Some(&r), 1.0);
+        assert_eq!(act.cursor_xy, None); // frozen on click
+        assert!(act.left_click);
+
+        // Moving inside buffer zone keeps cursor at (0.0, 0.0)
+        r[THUMB_TIP] = [r[WRIST][0] - 0.18, r[WRIST][1] - 0.18, 0.0];
+        let act_move = eng.process_hands(None, Some(&r), 1.4);
+        assert_eq!(act_move.cursor_xy, Some((0.0, 0.0)));
     }
 }
