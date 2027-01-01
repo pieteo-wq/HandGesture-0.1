@@ -415,13 +415,13 @@ impl GestureEngine {
     }
 
     fn process_left_hand(&mut self, l: &[Landmark], t: f64) -> Option<ShortcutAction> {
-        // Left-hand closed fist held for fist_toggle_seconds (1.0s) -> open GNOME Screenshot UI
+        // Left-hand closed fist held for left_fist_seconds (0.5s) -> open GNOME Screenshot UI
         if is_fist(l) {
             self.l_pinch.reset();
             self.l_swipe_anchor_x = None;
             let start = *self.l_fist_start_t.get_or_insert(t);
             if !self.l_fist_triggered
-                && (t - start) >= self.gcfg.fist_toggle_seconds
+                && (t - start) >= self.gcfg.left_fist_seconds
                 && (t - self.l_last_fist_t) >= self.gcfg.left_hand_cooldown
             {
                 self.l_fist_triggered = true;
@@ -886,7 +886,10 @@ mod tests {
         assert!(!a_early.paused);
         assert_eq!(a_early.shortcut, None);
 
-        let act = eng.process_hands(Some(&lm), None, 2.05);
+        let a_still_early = eng.process_hands(Some(&lm), None, 1.3);
+        assert_eq!(a_still_early.shortcut, None);
+
+        let act = eng.process_hands(Some(&lm), None, 1.55);
         assert!(!act.paused);
         assert_eq!(act.shortcut, Some(ShortcutAction::Screenshot));
     }
