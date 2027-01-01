@@ -24,6 +24,7 @@ pub enum ShortcutAction {
     BrowserForward,
     WorkspacePrev,
     WorkspaceNext,
+    Screenshot,
 }
 
 #[derive(Debug, Clone)]
@@ -182,8 +183,10 @@ pub struct GestureEngine {
     freeze_until: f64,
     in_pre_pinch: bool,
 
-    // Left hand pinch & swipe state
+    // Left hand pinch, fist & swipe state
     l_pinch: HandPinchState,
+    l_fist_active: bool,
+    l_last_fist_t: f64,
     l_swipe_anchor_x: Option<f32>,
     l_last_swipe_t: f64,
 
@@ -221,6 +224,8 @@ impl GestureEngine {
             freeze_until: -1e9,
             in_pre_pinch: false,
             l_pinch: HandPinchState::new(),
+            l_fist_active: false,
+            l_last_fist_t: -1e9,
             l_swipe_anchor_x: None,
             l_last_swipe_t: -1e9,
             zoom_prev_dist: None,
@@ -240,6 +245,7 @@ impl GestureEngine {
         self.paused = paused;
         self.r_pinch.reset();
         self.l_pinch.reset();
+        self.l_fist_active = false;
         self.l_swipe_anchor_x = None;
         self.drag_active = false;
         self.freeze_until = -1e9;
@@ -282,9 +288,9 @@ impl GestureEngine {
             };
         }
 
-        // Single-hand fist clutch / 0.8s pause toggle (works on either hand)
-        let any_fist = left_lm.is_some_and(is_fist) || right_lm.is_some_and(is_fist);
-        if any_fist {
+        // Right-hand-only fist clutch / 1.0s pause toggle
+        let right_fist = right_lm.is_some_and(is_fist);
+        if right_fist {
             self.scroll_v_accum = 0.0;
             self.scroll_v_detent = 0;
             self.scroll_h_accum = 0.0;
@@ -376,6 +382,7 @@ impl GestureEngine {
         let shortcut = left_lm.and_then(|l| self.process_left_hand(l, t));
         if left_lm.is_none() {
             self.l_pinch.reset();
+            self.l_fist_active = false;
             self.l_swipe_anchor_x = None;
         }
 
@@ -400,6 +407,21 @@ impl GestureEngine {
     }
 
     fn process_left_hand(&mut self, l: &[Landmark], t: f64) -> Option<ShortcutAction> {
+        // Left-hand closed fist -> open GNOME Screenshot UI
+        if is_fist(l) {
+            self.l_pinch.reset();
+            self.l_swipe_anchor_x = None;
+            if !self.l_fist_active {
+                self.l_fist_active = true;
+                if (t - self.l_last_fist_t) >= self.gcfg.left_hand_cooldown {
+                    self.l_last_fist_t = t;
+                    return Some(ShortcutAction::Screenshot);
+                }
+            }
+            return None;
+        }
+        self.l_fist_active = false;
+
         let palm = dist2d(l[WRIST], l[MIDDLE_MCP]).max(1e-4);
         let idx_ratio = dist2d(l[THUMB_TIP], l[INDEX_TIP]) / palm;
         let mid_ratio = dist2d(l[THUMB_TIP], l[MIDDLE_TIP]) / palm;
@@ -832,8 +854,22 @@ mod tests {
         assert!(!act1.paused);
         assert_eq!(act1.gesture_name, "CLUTCH");
 
-        let act2 = eng.process_hands(None, Some(&lm), 0.85);
+        let act2 = eng.process_hands(None, Some(&lm), 1.05);
         assert!(act2.paused);
         assert_eq!(act2.gesture_name, "PAUSED");
+    }
+
+    #[test]
+    fn left_fist_opens_screenshot_and_does_not_pause() {
+        let mut eng = make_engine(false);
+        let mut lm = base_hand();
+        lm[INDEX_TIP] = [0.45, 0.62, 0.0];
+        lm[MIDDLE_TIP] = [0.50, 0.62, 0.0];
+        lm[RING_TIP] = [0.55, 0.62, 0.0];
+        lm[PINKY_TIP] = [0.60, 0.62, 0.0];
+
+        let act = eng.process_hands(Some(&lm), None, 1.0);
+        assert!(!act.paused);
+        assert_eq!(act.shortcut, Some(ShortcutAction::Screenshot));
     }
 }
