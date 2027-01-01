@@ -1,7 +1,10 @@
 .venv/
 target/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
 *.egg-info/
 dist/
 build/
 .DS_Store
-*.rs linguist-detectable=true
