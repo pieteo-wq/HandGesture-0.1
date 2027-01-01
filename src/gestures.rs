@@ -276,8 +276,12 @@ impl GestureEngine {
             .unwrap_or(1.0 / 30.0);
         self.prev_t = Some(t);
 
-        let left_lm = left.filter(|l| l.len() >= 21);
-        let right_lm = right.filter(|l| l.len() >= 21);
+        let left_lm = left.filter(|l| {
+            l.len() >= 21 && self.active_box.contains(l[MIDDLE_MCP][0], l[MIDDLE_MCP][1])
+        });
+        let right_lm = right.filter(|r| {
+            r.len() >= 21 && self.active_box.contains(r[MIDDLE_MCP][0], r[MIDDLE_MCP][1])
+        });
 
         if left_lm.is_none() && right_lm.is_none() {
             self.fist_start_t = None;
@@ -609,7 +613,7 @@ impl GestureEngine {
         let cursor_xy = if t < self.freeze_until {
             None
         } else {
-            let (raw_x, raw_y) = self.active_box.map_point(r[INDEX_TIP][0], r[INDEX_TIP][1]);
+            let (raw_x, raw_y) = self.active_box.map_point(r[MIDDLE_MCP][0], r[MIDDLE_MCP][1]);
             let (fx, fy) = self.filter.filter(raw_x as f64, raw_y as f64, t);
             Some((fx as f32, fy as f32))
         };
@@ -831,6 +835,8 @@ mod tests {
                 p[1] += dy;
             }
             let [wx, wy, _] = lm[WRIST];
+            lm[MIDDLE_MCP][0] = lm[MIDDLE_MCP][0].clamp(0.25, 0.75);
+            lm[MIDDLE_MCP][1] = lm[MIDDLE_MCP][1].clamp(0.25, 0.75);
             lm[MIDDLE_TIP] = [wx, wy - 0.08, 0.0];
             lm[RING_TIP] = [wx + 0.05, wy - 0.08, 0.0];
             lm[PINKY_TIP] = [wx + 0.10, wy - 0.06, 0.0];
@@ -882,5 +888,31 @@ mod tests {
         let act = eng.process_hands(Some(&lm), None, 2.05);
         assert!(!act.paused);
         assert_eq!(act.shortcut, Some(ShortcutAction::Screenshot));
+    }
+
+    #[test]
+    fn middle_mcp_edge_maps_to_screen_edges_and_outside_box_is_ignored() {
+        let mut eng = make_engine(false);
+        let mut r = base_hand();
+
+        // MIDDLE_MCP at top-left border of active_box (0.2, 0.2) -> cursor (0.0, 0.0)
+        r[MIDDLE_MCP] = [0.2, 0.2, 0.0];
+        let a_tl = eng.process_hands(None, Some(&r), 0.0);
+        assert_eq!(a_tl.cursor_xy, Some((0.0, 0.0)));
+
+        // MIDDLE_MCP outside active_box (0.1, 0.5) -> IDLE, no cursor move, no click
+        r[MIDDLE_MCP] = [0.1, 0.5, 0.0];
+        r[THUMB_TIP] = [0.45, 0.31, 0.0];
+        let a_out = eng.process_hands(None, Some(&r), 0.1);
+        assert_eq!(a_out.gesture_name, "IDLE");
+        assert_eq!(a_out.cursor_xy, None);
+        assert!(!a_out.left_click);
+
+        // Left hand with MIDDLE_MCP outside active_box -> no shortcut
+        let mut l = base_hand();
+        l[MIDDLE_MCP] = [0.1, 0.5, 0.0];
+        l[THUMB_TIP] = [0.45, 0.31, 0.0];
+        let a_left_out = eng.process_hands(Some(&l), None, 0.2);
+        assert_eq!(a_left_out.shortcut, None);
     }
 }

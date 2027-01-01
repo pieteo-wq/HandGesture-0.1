@@ -59,6 +59,11 @@ impl Default for ActiveBoxConfig {
 }
 
 impl ActiveBoxConfig {
+    /// Return true if (x, y) is inside the active box borders.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+
     /// Map a normalized camera point into clamped [0.0, 1.0] screen coordinates.
     pub fn map_point(&self, x: f32, y: f32) -> (f32, f32) {
         let width = (self.right - self.left).max(1e-4);
