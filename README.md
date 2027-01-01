@@ -1,24 +1,40 @@
-# HandGestures
+# HandGestures v0.2.0
 
-Wayland-native Linux service written in **Rust + ONNX Runtime** to control the mouse cursor, clicks, drag & drop, and 4-way scrolling using webcam hand gestures.
+Wayland-native Linux service written in **Rust + ONNX Runtime** to control the mouse cursor, clicks, drag & drop, 4-way scrolling, zoom, and GNOME shortcuts using two-hand webcam gestures.
 
 ## Features
 
-- **Native Wayland Support**: Emulates an absolute pointer (`ABS_X`, `ABS_Y`, `BTN_LEFT`, `BTN_RIGHT`, `REL_WHEEL_HI_RES`, `REL_HWHEEL_HI_RES`) directly at the kernel level via `/dev/uinput`.
-- **Lightweight & Fast**: Single native Rust binary using ONNX Runtime (`ort`) with 2-stage palm detection + aligned hand landmark tracking.
-- **Smooth Pointer Tracking**: Active-box mapping + adaptive **One-Euro filter** to eliminate jitter at rest while keeping fast movements responsive.
-- **Anti-Drift Clicks**: Pre-pinch cursor freeze prevents the pointer from drifting off buttons when closing fingers to click.
-- **Floating Borderless Preview**: Compact always-on-top preview window in the bottom-left corner showing the active box and hand landmarks (disable with `--no-preview`).
+- **Native Wayland Support**: Emulates an absolute pointer and keyboard shortcuts (`ABS_X`, `ABS_Y`, `BTN_LEFT`, `BTN_RIGHT`, `REL_WHEEL_HI_RES`, `REL_HWHEEL_HI_RES`, `Super`, `Ctrl`, `Alt`, `Print`) via `/dev/uinput`.
+- **Lightweight & Fast**: Single native Rust binary using ONNX Runtime (`ort`) with 2-stage palm detection + aligned 2-hand landmark tracking.
+- **Auto Camera Detection**: Automatically picks the first available V4L2 capture camera (`/dev/video0`, `/dev/video1`, ...), or override with `--camera N`.
+- **Smooth Pointer Tracking**: Tracks the middle knuckle (`MIDDLE_MCP`) inside the active box (with an invisible inward buffer zone) + adaptive **One-Euro filter**.
+- **Magnetic UI Button Snapping**: Reads live clickable widgets via **AT-SPI2** and snaps the cursor to button centers (`15px` snap / `30px` release).
+- **Floating Borderless Preview**: Compact always-on-top preview window in the bottom-left corner (close with `q`/`Esc`, or disable with `--no-preview`).
 
 ## Gestures
 
+### Right Hand (Red Landmarks)
 | Gesture | Action |
 | --- | --- |
-| **Open hand** | Move cursor inside the green active box |
+| **Open hand** | Move cursor (`MIDDLE_MCP` inside the green box) |
 | **Thumb + Index pinch** | Left click (hold to drag & drop) |
 | **Thumb + Middle pinch** | Right click |
-| **Index finger only** (middle, ring, pinky curled) | 4-way scroll based on position inside the green box (center = stop, top/bottom/left/right = scroll) |
-| **Closed fist** | Instant clutch (stops cursor); hold `0.8s` to toggle `ACTIVE` / `PAUSED` |
+| **Index finger only** (middle, ring, pinky curled) | 4-way scroll based on position inside the green box |
+| **Closed fist** | Instant clutch; hold `1.0s` to toggle `ACTIVE` / `PAUSED` |
+
+### Left Hand (Cyan Landmarks)
+| Gesture | Action |
+| --- | --- |
+| **Thumb + Index pinch** | GNOME Overview (`Super`) |
+| **Thumb + Middle pinch** | Browser Back (`Alt + Left`) |
+| **Thumb + Ring pinch** | Browser Forward (`Alt + Right`) |
+| **Index + Middle horizontal swipe** | Switch GNOME Workspace (`Ctrl + Alt + Left/Right`) |
+| **Closed fist (`0.5s`)** | Open GNOME Screenshot UI (`Print`) |
+
+### Both Hands
+| Gesture | Action |
+| --- | --- |
+| **Double Pinch** (Thumb + Index on both hands) | Zoom In / Out (`Ctrl + Scroll`) |
 
 ## Requirements
 
