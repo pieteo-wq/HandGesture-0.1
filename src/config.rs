@@ -134,6 +134,7 @@ pub struct GestureConfig {
     pub scroll_center_deadzone: f32,
     pub scroll_edge_speed: f64,
     pub fist_toggle_seconds: f64,
+    pub left_fist_seconds: f64,
     pub fist_cooldown_seconds: f64,
 }
 
@@ -156,6 +157,7 @@ impl Default for GestureConfig {
             scroll_center_deadzone: 0.15,
             scroll_edge_speed: 720.0,
             fist_toggle_seconds: 1.0,
+            left_fist_seconds: 0.5,
             fist_cooldown_seconds: 0.6,
         }
     }
