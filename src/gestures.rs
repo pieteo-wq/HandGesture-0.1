@@ -80,36 +80,87 @@ fn is_fist(lm: &[Landmark]) -> bool {
         && is_finger_curled(lm, PINKY_TIP, PINKY_PIP)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinchFinger {
+    Index,
+    Middle,
+    Ring,
+}
+
 #[derive(Default)]
-struct PinchLatch {
-    active: bool,
+struct HandPinchState {
+    active: Option<PinchFinger>,
+    pending_since: Option<f64>,
     last_trigger_t: f64,
 }
 
-impl PinchLatch {
+impl HandPinchState {
     fn new() -> Self {
         Self {
-            active: false,
+            active: None,
+            pending_since: None,
             last_trigger_t: -1e9,
         }
     }
 
     fn reset(&mut self) {
-        self.active = false;
+        self.active = None;
+        self.pending_since = None;
     }
 
-    /// Returns true on the rising edge when ratio drops below `down` (respecting cooldown).
-    fn update(&mut self, ratio: f32, down: f32, up: f32, t: f64, cooldown: f64) -> bool {
-        if !self.active && ratio < down {
-            self.active = true;
-            if (t - self.last_trigger_t) >= cooldown {
-                self.last_trigger_t = t;
-                return true;
+    fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Evaluates index/middle/ring ratios with hysteresis + short settle delay so
+    /// passing over middle to reach ring does not misfire middle.
+    fn update(
+        &mut self,
+        idx_ratio: f32,
+        mid_ratio: f32,
+        ring_ratio: f32,
+        gcfg: &GestureConfig,
+        t: f64,
+        cooldown: f64,
+    ) -> Option<PinchFinger> {
+        if let Some(finger) = self.active {
+            let (ratio, up) = match finger {
+                PinchFinger::Index => (idx_ratio, gcfg.left_pinch_up),
+                PinchFinger::Middle => (mid_ratio, gcfg.middle_pinch_up),
+                PinchFinger::Ring => (ring_ratio, gcfg.right_pinch_up),
+            };
+            if ratio > up {
+                self.active = None;
             }
-        } else if self.active && ratio > up {
-            self.active = false;
+            self.pending_since = None;
+            return None;
         }
-        false
+
+        let candidates = [
+            (PinchFinger::Index, idx_ratio / gcfg.left_pinch_down, idx_ratio < gcfg.left_pinch_down),
+            (PinchFinger::Middle, mid_ratio / gcfg.middle_pinch_down, mid_ratio < gcfg.middle_pinch_down),
+            (PinchFinger::Ring, ring_ratio / gcfg.right_pinch_down, ring_ratio < gcfg.right_pinch_down),
+        ];
+
+        let best = candidates
+            .into_iter()
+            .filter(|&(_, _, hit)| hit)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+
+        let Some((finger, _, _)) = best else {
+            self.pending_since = None;
+            return None;
+        };
+
+        let start = *self.pending_since.get_or_insert(t);
+        if (t - start) >= gcfg.pinch_confirm_seconds && (t - self.last_trigger_t) >= cooldown {
+            self.active = Some(finger);
+            self.pending_since = None;
+            self.last_trigger_t = t;
+            return Some(finger);
+        }
+
+        None
     }
 }
 
@@ -119,18 +170,14 @@ pub struct GestureEngine {
     filter: OneEuroFilter2D,
     pub paused: bool,
 
-    // Right hand latches
-    r_index_pinch: PinchLatch,
-    r_middle_pinch: PinchLatch,
-    r_ring_pinch: PinchLatch,
+    // Right hand pinch state
+    r_pinch: HandPinchState,
     drag_active: bool,
     freeze_until: f64,
     in_pre_pinch: bool,
 
-    // Left hand latches
-    l_index_pinch: PinchLatch,
-    l_middle_pinch: PinchLatch,
-    l_ring_pinch: PinchLatch,
+    // Left hand pinch & swipe state
+    l_pinch: HandPinchState,
     l_swipe_anchor_x: Option<f32>,
     l_last_swipe_t: f64,
 
@@ -163,15 +210,11 @@ impl GestureEngine {
             active_box,
             filter: OneEuroFilter2D::new(one_euro.min_cutoff, one_euro.beta, one_euro.d_cutoff),
             paused: start_paused,
-            r_index_pinch: PinchLatch::new(),
-            r_middle_pinch: PinchLatch::new(),
-            r_ring_pinch: PinchLatch::new(),
+            r_pinch: HandPinchState::new(),
             drag_active: false,
             freeze_until: -1e9,
             in_pre_pinch: false,
-            l_index_pinch: PinchLatch::new(),
-            l_middle_pinch: PinchLatch::new(),
-            l_ring_pinch: PinchLatch::new(),
+            l_pinch: HandPinchState::new(),
             l_swipe_anchor_x: None,
             l_last_swipe_t: -1e9,
             zoom_prev_dist: None,
@@ -189,12 +232,8 @@ impl GestureEngine {
 
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
-        self.r_index_pinch.reset();
-        self.r_middle_pinch.reset();
-        self.r_ring_pinch.reset();
-        self.l_index_pinch.reset();
-        self.l_middle_pinch.reset();
-        self.l_ring_pinch.reset();
+        self.r_pinch.reset();
+        self.l_pinch.reset();
         self.l_swipe_anchor_x = None;
         self.drag_active = false;
         self.freeze_until = -1e9;
@@ -227,12 +266,8 @@ impl GestureEngine {
 
         if left_lm.is_none() && right_lm.is_none() {
             self.fist_start_t = None;
-            self.r_index_pinch.reset();
-            self.r_middle_pinch.reset();
-            self.r_ring_pinch.reset();
-            self.l_index_pinch.reset();
-            self.l_middle_pinch.reset();
-            self.l_ring_pinch.reset();
+            self.r_pinch.reset();
+            self.l_pinch.reset();
             self.l_swipe_anchor_x = None;
             self.zoom_prev_dist = None;
             return GestureAction {
@@ -290,8 +325,8 @@ impl GestureEngine {
             let r_pinching = r_ratio < self.gcfg.left_pinch_up;
             if l_pinching && r_pinching && (l_ratio < self.gcfg.left_pinch_down || r_ratio < self.gcfg.left_pinch_down || self.zoom_prev_dist.is_some()) {
                 // Keep single-hand latches suppressed during two-hand zoom
-                self.l_index_pinch.active = true;
-                self.r_index_pinch.active = true;
+                self.l_pinch.active = Some(PinchFinger::Index);
+                self.r_pinch.active = Some(PinchFinger::Index);
 
                 let hand_dist = dist2d(l[INDEX_TIP], r[INDEX_TIP]);
                 let mut zoom_hi_res = 0;
@@ -334,9 +369,7 @@ impl GestureEngine {
         // 2. Process Left Hand Only (GNOME & Browser shortcuts)
         let shortcut = left_lm.and_then(|l| self.process_left_hand(l, t));
         if left_lm.is_none() {
-            self.l_index_pinch.reset();
-            self.l_middle_pinch.reset();
-            self.l_ring_pinch.reset();
+            self.l_pinch.reset();
             self.l_swipe_anchor_x = None;
         }
 
@@ -350,9 +383,7 @@ impl GestureEngine {
             return act;
         }
 
-        self.r_index_pinch.reset();
-        self.r_middle_pinch.reset();
-        self.r_ring_pinch.reset();
+        self.r_pinch.reset();
         GestureAction {
             paused: false,
             gesture_name: if shortcut.is_some() { "SHORTCUT" } else { "IDLE" },
@@ -368,37 +399,19 @@ impl GestureEngine {
         let mid_ratio = dist2d(l[THUMB_TIP], l[MIDDLE_TIP]) / palm;
         let ring_ratio = dist2d(l[THUMB_TIP], l[RING_TIP]) / palm;
 
-        // Pick closest pinch if multiple cross threshold together
-        let idx_trig = self.l_index_pinch.update(
+        if let Some(finger) = self.l_pinch.update(
             idx_ratio,
-            self.gcfg.left_pinch_down,
-            self.gcfg.left_pinch_up,
-            t,
-            self.gcfg.left_hand_cooldown,
-        );
-        let mid_trig = self.l_middle_pinch.update(
             mid_ratio,
-            self.gcfg.left_pinch_down,
-            self.gcfg.left_pinch_up,
-            t,
-            self.gcfg.left_hand_cooldown,
-        );
-        let ring_trig = self.l_ring_pinch.update(
             ring_ratio,
-            self.gcfg.left_pinch_down,
-            self.gcfg.left_pinch_up,
+            &self.gcfg,
             t,
             self.gcfg.left_hand_cooldown,
-        );
-
-        if idx_trig && idx_ratio <= mid_ratio && idx_ratio <= ring_ratio {
-            return Some(ShortcutAction::GnomeOverview);
-        }
-        if mid_trig && mid_ratio <= ring_ratio {
-            return Some(ShortcutAction::BrowserBack);
-        }
-        if ring_trig {
-            return Some(ShortcutAction::BrowserForward);
+        ) {
+            return Some(match finger {
+                PinchFinger::Index => ShortcutAction::GnomeOverview,
+                PinchFinger::Middle => ShortcutAction::BrowserBack,
+                PinchFinger::Ring => ShortcutAction::BrowserForward,
+            });
         }
 
         // Two-finger horizontal swipe (index + middle extended, ring + pinky curled) -> Workspace switch
@@ -451,40 +464,29 @@ impl GestureEngine {
             self.in_pre_pinch = false;
         }
 
-        let idx_trig = self.r_index_pinch.update(
-            idx_ratio,
-            self.gcfg.left_pinch_down,
-            self.gcfg.left_pinch_up,
-            t,
-            self.gcfg.click_cooldown,
-        );
-        let mid_trig = self.r_middle_pinch.update(
-            mid_ratio,
-            self.gcfg.left_pinch_down,
-            self.gcfg.left_pinch_up,
-            t,
-            self.gcfg.click_cooldown,
-        );
-        let ring_trig = self.r_ring_pinch.update(
-            ring_ratio,
-            self.gcfg.right_pinch_down,
-            self.gcfg.right_pinch_up,
-            t,
-            self.gcfg.click_cooldown,
-        );
-
         let mut left_click = false;
         let mut right_click = false;
 
-        if idx_trig && idx_ratio <= mid_ratio && idx_ratio <= ring_ratio {
-            left_click = true;
-            self.drag_active = false;
-            self.freeze_until = self.freeze_until.max(t + self.gcfg.pinch_freeze_seconds);
-        } else if mid_trig && mid_ratio <= ring_ratio {
-            self.drag_active = !self.drag_active;
-            self.freeze_until = self.freeze_until.max(t + self.gcfg.pinch_freeze_seconds);
-        } else if ring_trig {
-            right_click = true;
+        if let Some(finger) = self.r_pinch.update(
+            idx_ratio,
+            mid_ratio,
+            ring_ratio,
+            &self.gcfg,
+            t,
+            self.gcfg.click_cooldown,
+        ) {
+            match finger {
+                PinchFinger::Index => {
+                    left_click = true;
+                    self.drag_active = false;
+                }
+                PinchFinger::Middle => {
+                    self.drag_active = !self.drag_active;
+                }
+                PinchFinger::Ring => {
+                    right_click = true;
+                }
+            }
             self.freeze_until = self.freeze_until.max(t + self.gcfg.pinch_freeze_seconds);
         }
 
@@ -495,9 +497,7 @@ impl GestureEngine {
         let pinky_curled = is_finger_curled(r, PINKY_TIP, PINKY_PIP);
 
         if !self.drag_active
-            && !self.r_index_pinch.active
-            && !self.r_middle_pinch.active
-            && !self.r_ring_pinch.active
+            && !self.r_pinch.is_active()
             && index_ext
             && middle_curled
             && ring_curled
@@ -651,32 +651,35 @@ mod tests {
         let mut eng = make_engine(false);
         let mut lm = base_hand();
 
-        // Thumb + Index -> single left click (no drag held)
+        // Thumb + Index -> single left click after 45ms settle (no drag held)
         lm[THUMB_TIP] = [0.45, 0.31, 0.0];
-        let act = eng.process_hands(None, Some(&lm), 1.0);
+        eng.process_hands(None, Some(&lm), 1.00);
+        let act = eng.process_hands(None, Some(&lm), 1.05);
         assert!(act.left_click);
         assert!(!act.left_drag_held);
         assert_eq!(act.gesture_name, "LEFT_CLICK");
 
         // Release
         lm[THUMB_TIP] = [0.32, 0.52, 0.0];
-        eng.process_hands(None, Some(&lm), 1.1);
+        eng.process_hands(None, Some(&lm), 1.15);
 
         // 1st Thumb + Middle pinch -> starts drag
         lm[THUMB_TIP] = [0.50, 0.29, 0.0];
-        let d1 = eng.process_hands(None, Some(&lm), 1.5);
+        eng.process_hands(None, Some(&lm), 1.50);
+        let d1 = eng.process_hands(None, Some(&lm), 1.55);
         assert!(d1.left_drag_held);
         assert_eq!(d1.gesture_name, "LEFT_DRAG");
 
         // Release fingers while drag stays active
         lm[THUMB_TIP] = [0.32, 0.52, 0.0];
-        let d_move = eng.process_hands(None, Some(&lm), 1.8);
+        let d_move = eng.process_hands(None, Some(&lm), 1.80);
         assert!(d_move.left_drag_held);
         assert!(d_move.cursor_xy.is_some());
 
         // 2nd Thumb + Middle pinch -> ends drag
         lm[THUMB_TIP] = [0.50, 0.29, 0.0];
-        let d2 = eng.process_hands(None, Some(&lm), 2.2);
+        eng.process_hands(None, Some(&lm), 2.20);
+        let d2 = eng.process_hands(None, Some(&lm), 2.25);
         assert!(!d2.left_drag_held);
         assert_eq!(d2.gesture_name, "MOVE");
     }
@@ -687,12 +690,30 @@ mod tests {
         let mut lm = base_hand();
 
         lm[THUMB_TIP] = [0.55, 0.31, 0.0];
-        let act1 = eng.process_hands(None, Some(&lm), 1.0);
+        eng.process_hands(None, Some(&lm), 1.00);
+        let act1 = eng.process_hands(None, Some(&lm), 1.05);
         assert!(act1.right_click);
         assert_eq!(act1.gesture_name, "RIGHT_CLICK");
 
-        let act2 = eng.process_hands(None, Some(&lm), 1.05);
+        let act2 = eng.process_hands(None, Some(&lm), 1.10);
         assert!(!act2.right_click);
+    }
+
+    #[test]
+    fn passing_over_middle_to_ring_does_not_misfire_middle() {
+        let mut eng = make_engine(false);
+        let mut lm = base_hand();
+
+        // Frame 1: thumb passes near middle on the way to ring
+        lm[THUMB_TIP] = [0.50, 0.29, 0.0];
+        let pass = eng.process_hands(None, Some(&lm), 1.00);
+        assert!(!pass.left_drag_held);
+
+        // Frame 2 (50ms later): thumb settles on ring
+        lm[THUMB_TIP] = [0.55, 0.31, 0.0];
+        let act = eng.process_hands(None, Some(&lm), 1.05);
+        assert!(!act.left_drag_held);
+        assert!(act.right_click);
     }
 
     #[test]
@@ -702,21 +723,24 @@ mod tests {
 
         // Thumb + Index -> GNOME Overview
         left[THUMB_TIP] = [0.45, 0.31, 0.0];
-        let a1 = eng.process_hands(Some(&left), None, 1.0);
+        eng.process_hands(Some(&left), None, 1.00);
+        let a1 = eng.process_hands(Some(&left), None, 1.05);
         assert_eq!(a1.shortcut, Some(ShortcutAction::GnomeOverview));
 
         // Release, then Thumb + Middle -> Browser Back
         left[THUMB_TIP] = [0.32, 0.52, 0.0];
-        eng.process_hands(Some(&left), None, 1.2);
+        eng.process_hands(Some(&left), None, 1.20);
         left[THUMB_TIP] = [0.50, 0.29, 0.0];
-        let a2 = eng.process_hands(Some(&left), None, 2.0);
+        eng.process_hands(Some(&left), None, 2.00);
+        let a2 = eng.process_hands(Some(&left), None, 2.05);
         assert_eq!(a2.shortcut, Some(ShortcutAction::BrowserBack));
 
         // Release, then Thumb + Ring -> Browser Forward
         left[THUMB_TIP] = [0.32, 0.52, 0.0];
-        eng.process_hands(Some(&left), None, 2.2);
+        eng.process_hands(Some(&left), None, 2.20);
         left[THUMB_TIP] = [0.55, 0.31, 0.0];
-        let a3 = eng.process_hands(Some(&left), None, 3.0);
+        eng.process_hands(Some(&left), None, 3.00);
+        let a3 = eng.process_hands(Some(&left), None, 3.05);
         assert_eq!(a3.shortcut, Some(ShortcutAction::BrowserForward));
 
         // Two-finger horizontal swipe -> WorkspaceNext
