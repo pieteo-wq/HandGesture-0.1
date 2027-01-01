@@ -71,9 +71,13 @@ fn main() -> ExitCode {
         } => {
             let mut cfg = load_config(config.as_deref());
             if let Some(cam) = camera {
-                cfg.camera.index = match cam.parse::<u32>() {
-                    Ok(idx) => CameraSource::Index(idx),
-                    Err(_) => CameraSource::Url(cam),
+                cfg.camera.index = if cam.eq_ignore_ascii_case("auto") {
+                    CameraSource::Auto("auto".to_string())
+                } else {
+                    match cam.parse::<u32>() {
+                        Ok(idx) => CameraSource::Index(idx),
+                        Err(_) => CameraSource::Auto(cam),
+                    }
                 };
             }
             if start_paused {

@@ -7,12 +7,27 @@ use std::path::{Path, PathBuf};
 #[serde(untagged)]
 pub enum CameraSource {
     Index(u32),
-    Url(String),
+    Auto(String),
 }
 
 impl Default for CameraSource {
     fn default() -> Self {
-        Self::Index(0)
+        Self::Auto("auto".to_string())
+    }
+}
+
+impl CameraSource {
+    pub fn as_explicit_index(&self) -> Option<usize> {
+        match self {
+            Self::Index(idx) => Some(*idx as usize),
+            Self::Auto(s) => {
+                if s.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    s.parse::<usize>().ok()
+                }
+            }
+        }
     }
 }
 
@@ -29,7 +44,7 @@ pub struct CameraConfig {
 impl Default for CameraConfig {
     fn default() -> Self {
         Self {
-            index: CameraSource::Index(0),
+            index: CameraSource::default(),
             width: 640,
             height: 480,
             fps: 30,
@@ -227,7 +242,7 @@ mod tests {
     #[test]
     fn defaults_when_missing() {
         let cfg = load_config(Some(Path::new("/nonexistent/handgestures.toml")));
-        assert_eq!(cfg.camera.index, CameraSource::Index(0));
+        assert_eq!(cfg.camera.index.as_explicit_index(), None);
         assert!(cfg.camera.flip_horizontal);
         assert!(!cfg.start_paused);
     }
