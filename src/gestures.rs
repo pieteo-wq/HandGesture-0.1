@@ -185,7 +185,8 @@ pub struct GestureEngine {
 
     // Left hand pinch, fist & swipe state
     l_pinch: HandPinchState,
-    l_fist_active: bool,
+    l_fist_start_t: Option<f64>,
+    l_fist_triggered: bool,
     l_last_fist_t: f64,
     l_swipe_anchor_x: Option<f32>,
     l_last_swipe_t: f64,
@@ -224,7 +225,8 @@ impl GestureEngine {
             freeze_until: -1e9,
             in_pre_pinch: false,
             l_pinch: HandPinchState::new(),
-            l_fist_active: false,
+            l_fist_start_t: None,
+            l_fist_triggered: false,
             l_last_fist_t: -1e9,
             l_swipe_anchor_x: None,
             l_last_swipe_t: -1e9,
@@ -245,7 +247,8 @@ impl GestureEngine {
         self.paused = paused;
         self.r_pinch.reset();
         self.l_pinch.reset();
-        self.l_fist_active = false;
+        self.l_fist_start_t = None;
+        self.l_fist_triggered = false;
         self.l_swipe_anchor_x = None;
         self.drag_active = false;
         self.freeze_until = -1e9;
@@ -382,7 +385,8 @@ impl GestureEngine {
         let shortcut = left_lm.and_then(|l| self.process_left_hand(l, t));
         if left_lm.is_none() {
             self.l_pinch.reset();
-            self.l_fist_active = false;
+            self.l_fist_start_t = None;
+            self.l_fist_triggered = false;
             self.l_swipe_anchor_x = None;
         }
 
@@ -407,20 +411,23 @@ impl GestureEngine {
     }
 
     fn process_left_hand(&mut self, l: &[Landmark], t: f64) -> Option<ShortcutAction> {
-        // Left-hand closed fist -> open GNOME Screenshot UI
+        // Left-hand closed fist held for fist_toggle_seconds (1.0s) -> open GNOME Screenshot UI
         if is_fist(l) {
             self.l_pinch.reset();
             self.l_swipe_anchor_x = None;
-            if !self.l_fist_active {
-                self.l_fist_active = true;
-                if (t - self.l_last_fist_t) >= self.gcfg.left_hand_cooldown {
-                    self.l_last_fist_t = t;
-                    return Some(ShortcutAction::Screenshot);
-                }
+            let start = *self.l_fist_start_t.get_or_insert(t);
+            if !self.l_fist_triggered
+                && (t - start) >= self.gcfg.fist_toggle_seconds
+                && (t - self.l_last_fist_t) >= self.gcfg.left_hand_cooldown
+            {
+                self.l_fist_triggered = true;
+                self.l_last_fist_t = t;
+                return Some(ShortcutAction::Screenshot);
             }
             return None;
         }
-        self.l_fist_active = false;
+        self.l_fist_start_t = None;
+        self.l_fist_triggered = false;
 
         let palm = dist2d(l[WRIST], l[MIDDLE_MCP]).max(1e-4);
         let idx_ratio = dist2d(l[THUMB_TIP], l[INDEX_TIP]) / palm;
@@ -868,7 +875,11 @@ mod tests {
         lm[RING_TIP] = [0.55, 0.62, 0.0];
         lm[PINKY_TIP] = [0.60, 0.62, 0.0];
 
-        let act = eng.process_hands(Some(&lm), None, 1.0);
+        let a_early = eng.process_hands(Some(&lm), None, 1.0);
+        assert!(!a_early.paused);
+        assert_eq!(a_early.shortcut, None);
+
+        let act = eng.process_hands(Some(&lm), None, 2.05);
         assert!(!act.paused);
         assert_eq!(act.shortcut, Some(ShortcutAction::Screenshot));
     }
