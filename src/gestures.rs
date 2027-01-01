@@ -503,31 +503,30 @@ impl GestureEngine {
             self.in_pre_pinch = false;
         }
 
-        let mut left_click = false;
         let mut right_click = false;
 
         if let Some(finger) = self.r_pinch.update(
             idx_ratio,
             mid_ratio,
-            ring_ratio,
+            1.0, // ring pinch disabled on right hand
             &self.gcfg,
             t,
             self.gcfg.click_cooldown,
         ) {
             match finger {
                 PinchFinger::Index => {
-                    left_click = true;
-                    self.drag_active = false;
+                    self.drag_active = true;
                 }
                 PinchFinger::Middle => {
-                    self.drag_active = !self.drag_active;
-                }
-                PinchFinger::Ring => {
                     right_click = true;
                 }
+                PinchFinger::Ring => {}
             }
             self.freeze_until = self.freeze_until.max(t + self.gcfg.pinch_freeze_seconds);
         }
+
+        // Hold-to-drag: BTN_LEFT stays held while thumb+index pinch is active, releases on unpinch
+        self.drag_active = self.r_pinch.active == Some(PinchFinger::Index);
 
         // One-finger 4-way scroll (only index extended, no pinch/drag)
         let index_ext = is_finger_extended(r, INDEX_TIP, INDEX_PIP);
@@ -618,9 +617,7 @@ impl GestureEngine {
             Some((fx as f32, fy as f32))
         };
 
-        let gesture_name = if left_click {
-            "LEFT_CLICK"
-        } else if right_click {
+        let gesture_name = if right_click {
             "RIGHT_CLICK"
         } else if self.drag_active {
             "LEFT_DRAG"
@@ -632,7 +629,7 @@ impl GestureEngine {
             paused: false,
             gesture_name,
             cursor_xy,
-            left_click,
+            left_click: false,
             left_drag_held: self.drag_active,
             right_click,
             scroll_delta: 0,
@@ -687,48 +684,35 @@ mod tests {
     }
 
     #[test]
-    fn right_left_click_is_single_tap_and_middle_pinch_toggles_drag() {
+    fn right_index_pinch_clicks_and_holds_for_drag() {
         let mut eng = make_engine(false);
         let mut lm = base_hand();
 
-        // Thumb + Index -> single left click immediately (0ms, no drag held)
+        // Thumb + Index -> holds BTN_LEFT (frozen briefly for clean click)
         lm[THUMB_TIP] = [0.45, 0.31, 0.0];
         let act = eng.process_hands(None, Some(&lm), 1.00);
-        assert!(act.left_click);
-        assert!(!act.left_drag_held);
-        assert_eq!(act.gesture_name, "LEFT_CLICK");
+        assert!(act.left_drag_held);
+        assert_eq!(act.gesture_name, "LEFT_DRAG");
+        assert!(act.cursor_xy.is_none());
 
-        // Release
+        // Holding past pinch_freeze_seconds (0.22s) moves cursor while keeping BTN_LEFT held
+        let act_drag = eng.process_hands(None, Some(&lm), 1.30);
+        assert!(act_drag.left_drag_held);
+        assert!(act_drag.cursor_xy.is_some());
+
+        // Release -> releases BTN_LEFT
         lm[THUMB_TIP] = [0.32, 0.52, 0.0];
-        eng.process_hands(None, Some(&lm), 1.15);
-
-        // 1st Thumb + Middle pinch -> starts drag
-        lm[THUMB_TIP] = [0.50, 0.29, 0.0];
-        eng.process_hands(None, Some(&lm), 1.50);
-        let d1 = eng.process_hands(None, Some(&lm), 1.55);
-        assert!(d1.left_drag_held);
-        assert_eq!(d1.gesture_name, "LEFT_DRAG");
-
-        // Release fingers while drag stays active
-        lm[THUMB_TIP] = [0.32, 0.52, 0.0];
-        let d_move = eng.process_hands(None, Some(&lm), 1.80);
-        assert!(d_move.left_drag_held);
-        assert!(d_move.cursor_xy.is_some());
-
-        // 2nd Thumb + Middle pinch -> ends drag
-        lm[THUMB_TIP] = [0.50, 0.29, 0.0];
-        eng.process_hands(None, Some(&lm), 2.20);
-        let d2 = eng.process_hands(None, Some(&lm), 2.25);
-        assert!(!d2.left_drag_held);
-        assert_eq!(d2.gesture_name, "MOVE");
+        let act_rel = eng.process_hands(None, Some(&lm), 1.40);
+        assert!(!act_rel.left_drag_held);
+        assert_eq!(act_rel.gesture_name, "MOVE");
     }
 
     #[test]
-    fn right_ring_pinch_triggers_right_click() {
+    fn right_middle_pinch_triggers_right_click() {
         let mut eng = make_engine(false);
         let mut lm = base_hand();
 
-        lm[THUMB_TIP] = [0.55, 0.31, 0.0];
+        lm[THUMB_TIP] = [0.50, 0.29, 0.0];
         eng.process_hands(None, Some(&lm), 1.00);
         let act1 = eng.process_hands(None, Some(&lm), 1.05);
         assert!(act1.right_click);
@@ -736,23 +720,6 @@ mod tests {
 
         let act2 = eng.process_hands(None, Some(&lm), 1.10);
         assert!(!act2.right_click);
-    }
-
-    #[test]
-    fn passing_over_middle_to_ring_does_not_misfire_middle() {
-        let mut eng = make_engine(false);
-        let mut lm = base_hand();
-
-        // Frame 1: thumb passes near middle on the way to ring
-        lm[THUMB_TIP] = [0.50, 0.29, 0.0];
-        let pass = eng.process_hands(None, Some(&lm), 1.00);
-        assert!(!pass.left_drag_held);
-
-        // Frame 2 (50ms later): thumb settles on ring
-        lm[THUMB_TIP] = [0.55, 0.31, 0.0];
-        let act = eng.process_hands(None, Some(&lm), 1.05);
-        assert!(!act.left_drag_held);
-        assert!(act.right_click);
     }
 
     #[test]
@@ -910,7 +877,7 @@ mod tests {
         let a_out = eng.process_hands(None, Some(&r), 0.1);
         assert_eq!(a_out.gesture_name, "IDLE");
         assert_eq!(a_out.cursor_xy, None);
-        assert!(!a_out.left_click);
+        assert!(!a_out.left_drag_held);
 
         // Left hand with MIDDLE_MCP outside active_box -> no shortcut
         let mut l = base_hand();
@@ -947,7 +914,7 @@ mod tests {
         r[THUMB_TIP] = [r[INDEX_TIP][0], r[INDEX_TIP][1] + 0.01, 0.0];
         let act = eng.process_hands(None, Some(&r), 1.0);
         assert_eq!(act.cursor_xy, None); // frozen on click
-        assert!(act.left_click);
+        assert!(act.left_drag_held);
 
         // Moving inside buffer zone keeps cursor at (0.0, 0.0)
         r[THUMB_TIP] = [r[WRIST][0] - 0.18, r[WRIST][1] - 0.18, 0.0];
