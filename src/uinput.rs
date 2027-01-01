@@ -1,8 +1,11 @@
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
-use evdev::{AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, RelativeAxisType, UinputAbsSetup};
+use evdev::{
+    AbsInfo, AbsoluteAxisType, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
+    UinputAbsSetup,
+};
 use std::io;
 
-use crate::gestures::GestureAction;
+use crate::gestures::{GestureAction, ShortcutAction};
 
 const ABS_MAX: i32 = 65535;
 
@@ -16,6 +19,11 @@ impl UInputMouse {
         let mut keys = AttributeSet::<Key>::new();
         keys.insert(Key::BTN_LEFT);
         keys.insert(Key::BTN_RIGHT);
+        keys.insert(Key::KEY_LEFTMETA);
+        keys.insert(Key::KEY_LEFTCTRL);
+        keys.insert(Key::KEY_LEFTALT);
+        keys.insert(Key::KEY_LEFT);
+        keys.insert(Key::KEY_RIGHT);
 
         let mut rels = AttributeSet::<RelativeAxisType>::new();
         rels.insert(RelativeAxisType::REL_WHEEL);
@@ -47,7 +55,7 @@ impl UInputMouse {
     }
 
     pub fn apply(&mut self, action: &GestureAction) -> io::Result<()> {
-        let mut events = Vec::with_capacity(8);
+        let mut events = Vec::with_capacity(12);
 
         if let Some((nx, ny)) = action.cursor_xy {
             let x_val = (nx.clamp(0.0, 1.0) * ABS_MAX as f32).round() as i32;
@@ -64,8 +72,15 @@ impl UInputMouse {
             ));
         }
 
-        if action.left_pressed != self.left_down {
-            self.left_down = action.left_pressed;
+        if action.left_click {
+            if self.left_down {
+                self.left_down = false;
+                events.push(InputEvent::new(EventType::KEY, Key::BTN_LEFT.code(), 0));
+            }
+            events.push(InputEvent::new(EventType::KEY, Key::BTN_LEFT.code(), 1));
+            events.push(InputEvent::new(EventType::KEY, Key::BTN_LEFT.code(), 0));
+        } else if action.left_drag_held != self.left_down {
+            self.left_down = action.left_drag_held;
             events.push(InputEvent::new(
                 EventType::KEY,
                 Key::BTN_LEFT.code(),
@@ -108,10 +123,71 @@ impl UInputMouse {
             ));
         }
 
+        if action.zoom_hi_res != 0 || action.zoom_delta != 0 {
+            events.push(InputEvent::new(EventType::KEY, Key::KEY_LEFTCTRL.code(), 1));
+            if action.zoom_hi_res != 0 {
+                events.push(InputEvent::new(
+                    EventType::RELATIVE,
+                    RelativeAxisType::REL_WHEEL_HI_RES.0,
+                    action.zoom_hi_res,
+                ));
+            }
+            if action.zoom_delta != 0 {
+                events.push(InputEvent::new(
+                    EventType::RELATIVE,
+                    RelativeAxisType::REL_WHEEL.0,
+                    action.zoom_delta,
+                ));
+            }
+            events.push(InputEvent::new(EventType::KEY, Key::KEY_LEFTCTRL.code(), 0));
+        }
+
         if !events.is_empty() {
             self.device.emit(&events)?;
         }
+
+        if let Some(shortcut) = action.shortcut {
+            self.emit_shortcut(shortcut)?;
+        }
+
         Ok(())
+    }
+
+    fn emit_shortcut(&mut self, shortcut: ShortcutAction) -> io::Result<()> {
+        match shortcut {
+            ShortcutAction::GnomeOverview => {
+                self.device.emit(&[
+                    InputEvent::new(EventType::KEY, Key::KEY_LEFTMETA.code(), 1),
+                    InputEvent::new(EventType::KEY, Key::KEY_LEFTMETA.code(), 0),
+                ])?;
+            }
+            ShortcutAction::BrowserBack => {
+                self.send_combo(&[Key::KEY_LEFTALT], Key::KEY_LEFT)?;
+            }
+            ShortcutAction::BrowserForward => {
+                self.send_combo(&[Key::KEY_LEFTALT], Key::KEY_RIGHT)?;
+            }
+            ShortcutAction::WorkspacePrev => {
+                self.send_combo(&[Key::KEY_LEFTCTRL, Key::KEY_LEFTALT], Key::KEY_LEFT)?;
+            }
+            ShortcutAction::WorkspaceNext => {
+                self.send_combo(&[Key::KEY_LEFTCTRL, Key::KEY_LEFTALT], Key::KEY_RIGHT)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send_combo(&mut self, mods: &[Key], key: Key) -> io::Result<()> {
+        let mut events = Vec::with_capacity(mods.len() * 2 + 2);
+        for &m in mods {
+            events.push(InputEvent::new(EventType::KEY, m.code(), 1));
+        }
+        events.push(InputEvent::new(EventType::KEY, key.code(), 1));
+        events.push(InputEvent::new(EventType::KEY, key.code(), 0));
+        for &m in mods.iter().rev() {
+            events.push(InputEvent::new(EventType::KEY, m.code(), 0));
+        }
+        self.device.emit(&events)
     }
 
     pub fn release_buttons(&mut self) -> io::Result<()> {

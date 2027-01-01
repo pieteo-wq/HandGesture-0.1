@@ -13,7 +13,8 @@ use crate::gestures::{Landmark, MIDDLE_MCP, WRIST};
 
 pub struct FrameData {
     pub rgb: RgbImage,
-    pub landmarks: Option<Vec<Landmark>>,
+    pub left: Option<Vec<Landmark>>,
+    pub right: Option<Vec<Landmark>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +23,12 @@ struct HandRoi {
     cy: f32,
     size: f32,
     rotation: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HandSide {
+    Left,
+    Right,
 }
 
 pub fn default_models_dir() -> PathBuf {
@@ -38,7 +45,6 @@ pub fn default_models_dir() -> PathBuf {
 /// Generate the 2016 SSD anchors for 192x192 MediaPipe palm detection.
 fn generate_palm_anchors() -> Vec<(f32, f32)> {
     let mut anchors = Vec::with_capacity(2016);
-    // Stride 8 -> 24x24, 2 anchors per cell = 1152
     for y in 0..24 {
         for x in 0..24 {
             let ax = (x as f32 + 0.5) / 24.0;
@@ -47,7 +53,6 @@ fn generate_palm_anchors() -> Vec<(f32, f32)> {
             anchors.push((ax, ay));
         }
     }
-    // Stride 16 -> 12x12, 6 anchors per cell = 864
     for y in 0..12 {
         for x in 0..12 {
             let ax = (x as f32 + 0.5) / 12.0;
@@ -65,6 +70,43 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-20.0, 20.0)).exp())
 }
 
+fn roi_iou(a: HandRoi, b: HandRoi) -> f32 {
+    let ax1 = a.cx - a.size * 0.5;
+    let ay1 = a.cy - a.size * 0.5;
+    let ax2 = a.cx + a.size * 0.5;
+    let ay2 = a.cy + a.size * 0.5;
+
+    let bx1 = b.cx - b.size * 0.5;
+    let by1 = b.cy - b.size * 0.5;
+    let bx2 = b.cx + b.size * 0.5;
+    let by2 = b.cy + b.size * 0.5;
+
+    let ix1 = ax1.max(bx1);
+    let iy1 = ay1.max(by1);
+    let ix2 = ax2.min(bx2);
+    let iy2 = ay2.min(by2);
+
+    let inter = (ix2 - ix1).max(0.0) * (iy2 - iy1).max(0.0);
+    let area_a = (ax2 - ax1).max(0.0) * (ay2 - ay1).max(0.0);
+    let area_b = (bx2 - bx1).max(0.0) * (by2 - by1).max(0.0);
+    let union = (area_a + area_b - inter).max(1e-6);
+    inter / union
+}
+
+fn nms_rois(mut candidates: Vec<(f32, HandRoi)>, max_hands: usize, iou_thresh: f32) -> Vec<HandRoi> {
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut kept = Vec::with_capacity(max_hands);
+    for (_score, roi) in candidates {
+        if kept.iter().all(|&existing| roi_iou(existing, roi) < iou_thresh) {
+            kept.push(roi);
+            if kept.len() >= max_hands {
+                break;
+            }
+        }
+    }
+    kept
+}
+
 pub struct HandTracker {
     cfg: CameraConfig,
     stream: Option<Stream<'static>>,
@@ -74,7 +116,8 @@ pub struct HandTracker {
     palm_session: Option<Session>,
     landmark_session: Option<Session>,
     anchors: Vec<(f32, f32)>,
-    last_roi: Option<HandRoi>,
+    left_roi: Option<HandRoi>,
+    right_roi: Option<HandRoi>,
 }
 
 impl HandTracker {
@@ -88,7 +131,8 @@ impl HandTracker {
             palm_session: None,
             landmark_session: None,
             anchors: generate_palm_anchors(),
-            last_roi: None,
+            left_roi: None,
+            right_roi: None,
         }
     }
 
@@ -118,15 +162,12 @@ impl HandTracker {
         let mut req_fmt = fmt;
         req_fmt.width = self.cfg.width;
         req_fmt.height = self.cfg.height;
-        // v4l2loopback returns EBUSY if a producer (e.g. scrcpy) is already streaming;
-        // in that case, keep the active format reported by the device.
         let fmt = dev.set_format(&req_fmt).unwrap_or(fmt);
 
         self.width = fmt.width;
         self.height = fmt.height;
         self.fourcc = fmt.fourcc;
 
-        // Leak Box<Device> for 'static mmap stream lifetime; released on close().
         let dev_box: &'static mut Device = Box::leak(Box::new(dev));
         let stream = Stream::with_buffers(dev_box, Type::VideoCapture, 4)
             .map_err(|e| format!("Failed to create V4L2 mmap stream: {e}"))?;
@@ -152,7 +193,8 @@ impl HandTracker {
 
     pub fn close(&mut self) {
         self.stream = None;
-        self.last_roi = None;
+        self.left_roi = None;
+        self.right_roi = None;
     }
 
     pub fn read(&mut self) -> Option<FrameData> {
@@ -170,38 +212,73 @@ impl HandTracker {
             image::imageops::flip_horizontal_in_place(&mut rgb);
         }
 
-        let landmarks = self.track_hand(&rgb);
-        Some(FrameData { rgb, landmarks })
+        let (left, right) = self.track_hands(&rgb);
+        Some(FrameData { rgb, left, right })
     }
 
-    fn track_hand(&mut self, rgb: &RgbImage) -> Option<Vec<Landmark>> {
-        if self.last_roi.is_none() {
-            self.last_roi = self.detect_palm_roi(rgb);
-        }
-        let roi = self.last_roi?;
+    fn track_hands(&mut self, rgb: &RgbImage) -> (Option<Vec<Landmark>>, Option<Vec<Landmark>>) {
+        let w = rgb.width() as f32;
+        let h = rgb.height() as f32;
+        let mut left_lms = None;
+        let mut right_lms = None;
 
-        if let Some(lms) = self.infer_landmarks(rgb, roi) {
-            self.last_roi = Some(roi_from_landmarks(&lms, rgb.width() as f32, rgb.height() as f32));
-            return Some(lms);
+        // Track existing ROIs first
+        if let Some(roi) = self.left_roi {
+            if let Some((lms, _side)) = self.infer_landmarks(rgb, roi) {
+                self.left_roi = Some(roi_from_landmarks(&lms, w, h));
+                left_lms = Some(lms);
+            } else {
+                self.left_roi = None;
+            }
+        }
+        if let Some(roi) = self.right_roi {
+            if let Some((lms, _side)) = self.infer_landmarks(rgb, roi) {
+                self.right_roi = Some(roi_from_landmarks(&lms, w, h));
+                right_lms = Some(lms);
+            } else {
+                self.right_roi = None;
+            }
         }
 
-        // Fallback: re-run palm detection immediately if tracking lost
-        self.last_roi = self.detect_palm_roi(rgb);
-        let roi = self.last_roi?;
-        let lms = self.infer_landmarks(rgb, roi)?;
-        self.last_roi = Some(roi_from_landmarks(&lms, rgb.width() as f32, rgb.height() as f32));
-        Some(lms)
+        // If fewer than 2 hands are tracked, run palm detector to pick up newly entered hands
+        if left_lms.is_none() || right_lms.is_none() {
+            let detected = self.detect_palm_rois(rgb, 2);
+            for roi in detected {
+                let overlaps_left = self.left_roi.is_some_and(|lr| roi_iou(lr, roi) > 0.25);
+                let overlaps_right = self.right_roi.is_some_and(|rr| roi_iou(rr, roi) > 0.25);
+                if overlaps_left || overlaps_right {
+                    continue;
+                }
+                if let Some((lms, side)) = self.infer_landmarks(rgb, roi) {
+                    let next_roi = roi_from_landmarks(&lms, w, h);
+                    match side {
+                        HandSide::Left if left_lms.is_none() => {
+                            self.left_roi = Some(next_roi);
+                            left_lms = Some(lms);
+                        }
+                        HandSide::Right if right_lms.is_none() => {
+                            self.right_roi = Some(next_roi);
+                            right_lms = Some(lms);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        (left_lms, right_lms)
     }
 
-    fn detect_palm_roi(&mut self, rgb: &RgbImage) -> Option<HandRoi> {
-        let palm_session = self.palm_session.as_mut()?;
+    fn detect_palm_rois(&mut self, rgb: &RgbImage, max_hands: usize) -> Vec<HandRoi> {
+        let Some(palm_session) = self.palm_session.as_mut() else {
+            return Vec::new();
+        };
         let w = rgb.width() as f32;
         let h = rgb.height() as f32;
         let max_dim = w.max(h);
         let pad_x = (max_dim - w) * 0.5;
         let pad_y = (max_dim - h) * 0.5;
 
-        // Letterbox into 192x192 NHWC [0.0, 1.0]
         let resized = image::imageops::resize(
             rgb,
             ((w / max_dim) * 192.0).round() as u32,
@@ -222,66 +299,65 @@ impl HandTracker {
             }
         }
 
-        let tensor =
+        let Ok(tensor) =
             ort::value::TensorRef::from_array_view(([1usize, 192, 192, 3], input.as_slice()))
-                .ok()?;
-        let outputs = palm_session.run(ort::inputs![tensor]).ok()?;
-        let (_r_shape, regs) = outputs[0].try_extract_tensor::<f32>().ok()?;
-        let (_c_shape, scores) = outputs[1].try_extract_tensor::<f32>().ok()?;
+        else {
+            return Vec::new();
+        };
+        let Ok(outputs) = palm_session.run(ort::inputs![tensor]) else {
+            return Vec::new();
+        };
+        let Ok((_r_shape, regs)) = outputs[0].try_extract_tensor::<f32>() else {
+            return Vec::new();
+        };
+        let Ok((_c_shape, scores)) = outputs[1].try_extract_tensor::<f32>() else {
+            return Vec::new();
+        };
 
-        let mut best_idx = None;
-        let mut best_score = 0.5f32;
+        let mut candidates = Vec::new();
         for (i, &logit) in scores.iter().enumerate().take(self.anchors.len()) {
             let s = sigmoid(logit);
-            if s > best_score {
-                best_score = s;
-                best_idx = Some(i);
+            if s <= 0.5 {
+                continue;
             }
+            let (ax, ay) = self.anchors[i];
+            let r = &regs[i * 18..(i + 1) * 18];
+
+            let cx_sq = ax + r[0] / 192.0;
+            let cy_sq = ay + r[1] / 192.0;
+            let bw_sq = r[2] / 192.0;
+            let bh_sq = r[3] / 192.0;
+
+            let kp0_x = (ax + r[4] / 192.0) * max_dim - pad_x;
+            let kp0_y = (ay + r[5] / 192.0) * max_dim - pad_y;
+            let kp2_x = (ax + r[8] / 192.0) * max_dim - pad_x;
+            let kp2_y = (ay + r[9] / 192.0) * max_dim - pad_y;
+
+            let angle = (kp2_y - kp0_y).atan2(kp2_x - kp0_x);
+            let rotation = std::f32::consts::FRAC_PI_2 + angle;
+
+            let cx_px = cx_sq * max_dim - pad_x;
+            let cy_px = cy_sq * max_dim - pad_y;
+            let box_size = bw_sq.max(bh_sq) * max_dim;
+
+            let shift = -0.5 * box_size;
+            let roi = HandRoi {
+                cx: cx_px + shift * angle.cos(),
+                cy: cy_px + shift * angle.sin(),
+                size: (box_size * 2.6).max(64.0),
+                rotation,
+            };
+            candidates.push((s, roi));
         }
 
-        let idx = best_idx?;
-        let (ax, ay) = self.anchors[idx];
-        let r = &regs[idx * 18..(idx + 1) * 18];
-
-        // Decode in letterboxed [0, 1] space, then un-letterbox to pixel space
-        let cx_sq = ax + r[0] / 192.0;
-        let cy_sq = ay + r[1] / 192.0;
-        let bw_sq = r[2] / 192.0;
-        let bh_sq = r[3] / 192.0;
-
-        // Keypoint 0 (wrist) and Keypoint 2 (middle MCP)
-        let kp0_x = (ax + r[4] / 192.0) * max_dim - pad_x;
-        let kp0_y = (ay + r[5] / 192.0) * max_dim - pad_y;
-        let kp2_x = (ax + r[8] / 192.0) * max_dim - pad_x;
-        let kp2_y = (ay + r[9] / 192.0) * max_dim - pad_y;
-
-        let angle = (kp2_y - kp0_y).atan2(kp2_x - kp0_x);
-        let rotation = std::f32::consts::FRAC_PI_2 + angle;
-
-        let cx_px = cx_sq * max_dim - pad_x;
-        let cy_px = cy_sq * max_dim - pad_y;
-        let box_size = bw_sq.max(bh_sq) * max_dim;
-
-        // Shift center toward fingers along hand orientation and enlarge by 2.6x
-        let shift = -0.5 * box_size;
-        let roi_cx = cx_px + shift * angle.cos();
-        let roi_cy = cy_px + shift * angle.sin();
-        let roi_size = (box_size * 2.6).max(64.0);
-
-        Some(HandRoi {
-            cx: roi_cx,
-            cy: roi_cy,
-            size: roi_size,
-            rotation,
-        })
+        nms_rois(candidates, max_hands, 0.35)
     }
 
-    fn infer_landmarks(&mut self, rgb: &RgbImage, roi: HandRoi) -> Option<Vec<Landmark>> {
+    fn infer_landmarks(&mut self, rgb: &RgbImage, roi: HandRoi) -> Option<(Vec<Landmark>, HandSide)> {
         let lm_session = self.landmark_session.as_mut()?;
         let w = rgb.width() as f32;
         let h = rgb.height() as f32;
 
-        // Sample rotated 224x224 crop centered at (roi.cx, roi.cy)
         let mut input = vec![0.0f32; 224 * 224 * 3];
         let cos_r = roi.rotation.cos();
         let sin_r = roi.rotation.sin();
@@ -314,7 +390,7 @@ impl HandTracker {
         if outputs.len() > 1 {
             if let Ok((_s_shape, s_slice)) = outputs[1].try_extract_tensor::<f32>() {
                 if let Some(&raw_score) = s_slice.first() {
-                    let score = if raw_score < 0.0 || raw_score > 1.0 {
+                    let score = if !(0.0..=1.0).contains(&raw_score) {
                         sigmoid(raw_score)
                     } else {
                         raw_score
@@ -322,6 +398,25 @@ impl HandTracker {
                     if score < 0.5 {
                         return None;
                     }
+                }
+            }
+        }
+
+        let mut side = HandSide::Right;
+        if outputs.len() > 2 {
+            if let Ok((_h_shape, h_slice)) = outputs[2].try_extract_tensor::<f32>() {
+                if let Some(&raw_hand) = h_slice.first() {
+                    let hand_prob = if !(0.0..=1.0).contains(&raw_hand) {
+                        sigmoid(raw_hand)
+                    } else {
+                        raw_hand
+                    };
+                    let is_right = if self.cfg.flip_horizontal {
+                        hand_prob < 0.5
+                    } else {
+                        hand_prob >= 0.5
+                    };
+                    side = if is_right { HandSide::Right } else { HandSide::Left };
                 }
             }
         }
@@ -336,7 +431,7 @@ impl HandTracker {
             lms.push([ix / w, iy / h, iz]);
         }
 
-        Some(lms)
+        Some((lms, side))
     }
 }
 
@@ -476,4 +571,35 @@ fn yuv_to_rgb(y: f32, u: f32, v: f32) -> (u8, u8, u8) {
     let g = (y - 0.344_136 * u - 0.714_136 * v).clamp(0.0, 255.0) as u8;
     let b = (y + 1.772 * u).clamp(0.0, 255.0) as u8;
     (r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nms_keeps_two_distinct_palms_and_suppresses_overlap() {
+        let r1 = HandRoi {
+            cx: 150.0,
+            cy: 240.0,
+            size: 120.0,
+            rotation: 0.0,
+        };
+        let r1_dup = HandRoi {
+            cx: 155.0,
+            cy: 245.0,
+            size: 120.0,
+            rotation: 0.0,
+        };
+        let r2 = HandRoi {
+            cx: 480.0,
+            cy: 240.0,
+            size: 120.0,
+            rotation: 0.0,
+        };
+        let kept = nms_rois(vec![(0.9, r1), (0.85, r1_dup), (0.8, r2)], 2, 0.35);
+        assert_eq!(kept.len(), 2);
+        assert!((kept[0].cx - 150.0).abs() < 1e-3);
+        assert!((kept[1].cx - 480.0).abs() < 1e-3);
+    }
 }

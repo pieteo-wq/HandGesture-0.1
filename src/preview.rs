@@ -84,7 +84,8 @@ impl PreviewWindow {
     pub fn render(
         &mut self,
         rgb: &RgbImage,
-        landmarks: Option<&[Landmark]>,
+        left_landmarks: Option<&[Landmark]>,
+        right_landmarks: Option<&[Landmark]>,
         action: &GestureAction,
     ) -> bool {
         if self.closed {
@@ -107,22 +108,9 @@ impl PreviewWindow {
         let y2 = ((self.active_box.bottom * h as f32) as u32).min(h - 1);
         draw_rect(&mut resized, x1, y1, x2, y2, box_color);
 
-        // Draw hand landmarks as 3x3 dots
-        if let Some(lms) = landmarks {
-            for lm in lms {
-                let px = ((lm[0] * w as f32) as i32).clamp(1, w as i32 - 2) as u32;
-                let py = ((lm[1] * h as f32) as i32).clamp(1, h as i32 - 2) as u32;
-                for dy in -1i32..=1 {
-                    for dx in -1i32..=1 {
-                        resized.put_pixel(
-                            (px as i32 + dx) as u32,
-                            (py as i32 + dy) as u32,
-                            image::Rgb([255, 80, 80]),
-                        );
-                    }
-                }
-            }
-        }
+        // Draw hand landmarks (right = red, left = cyan)
+        draw_landmarks(&mut resized, right_landmarks, w, h, [255, 80, 80]);
+        draw_landmarks(&mut resized, left_landmarks, w, h, [80, 210, 255]);
 
         if let Ok(mut buffer) = self.surface.buffer_mut() {
             for (i, px) in resized.pixels().enumerate() {
@@ -163,6 +151,28 @@ impl PreviewWindow {
         });
 
         !self.closed
+    }
+}
+
+fn draw_landmarks(
+    img: &mut RgbImage,
+    landmarks: Option<&[Landmark]>,
+    w: u32,
+    h: u32,
+    color: [u8; 3],
+) {
+    let Some(lms) = landmarks else {
+        return;
+    };
+    let px_color = image::Rgb(color);
+    for lm in lms {
+        let px = ((lm[0] * w as f32) as i32).clamp(1, w as i32 - 2) as u32;
+        let py = ((lm[1] * h as f32) as i32).clamp(1, h as i32 - 2) as u32;
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                img.put_pixel((px as i32 + dx) as u32, (py as i32 + dy) as u32, px_color);
+            }
+        }
     }
 }
 
