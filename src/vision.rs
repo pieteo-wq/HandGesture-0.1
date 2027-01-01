@@ -1,14 +1,16 @@
 use image::{imageops::FilterType, RgbImage};
 use ort::session::Session;
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use v4l::buffer::Type;
+use v4l::capability::Flags as CapFlags;
 use v4l::io::mmap::Stream;
 use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::{Device, FourCC};
 
-use crate::config::{CameraConfig, CameraSource};
+use crate::config::CameraConfig;
 use crate::gestures::{Landmark, MIDDLE_MCP, PINKY_MCP, THUMB_MCP, THUMB_TIP, WRIST};
 
 pub struct FrameData {
@@ -139,33 +141,29 @@ impl HandTracker {
             return Ok(());
         }
 
-        let dev_idx = match &self.cfg.index {
-            CameraSource::Index(idx) => *idx as usize,
-            CameraSource::Url(url) => {
-                return Err(format!(
-                    "Stream URL '{url}' requires HTTP/FFmpeg support (use /dev/videoN via v4l2loopback in Rust)."
-                ));
+        if let Some(dev_idx) = self.cfg.index.as_explicit_index() {
+            self.open_device_index(dev_idx)?;
+        } else {
+            let candidates = discover_video_indices();
+            if candidates.is_empty() {
+                return Err("No /dev/video* devices found.".to_string());
             }
-        };
-
-        let dev = Device::new(dev_idx)
-            .map_err(|e| format!("Unable to open /dev/video{dev_idx}: {e}"))?;
-        let fmt = dev
-            .format()
-            .map_err(|e| format!("Failed to read V4L2 format: {e}"))?;
-        let mut req_fmt = fmt;
-        req_fmt.width = self.cfg.width;
-        req_fmt.height = self.cfg.height;
-        let fmt = dev.set_format(&req_fmt).unwrap_or(fmt);
-
-        self.width = fmt.width;
-        self.height = fmt.height;
-        self.fourcc = fmt.fourcc;
-
-        let dev_box: &'static mut Device = Box::leak(Box::new(dev));
-        let stream = Stream::with_buffers(dev_box, Type::VideoCapture, 4)
-            .map_err(|e| format!("Failed to create V4L2 mmap stream: {e}"))?;
-        self.stream = Some(stream);
+            let mut last_err = String::from("No usable video capture device found.");
+            let mut opened = false;
+            for idx in candidates {
+                match self.open_device_index(idx) {
+                    Ok(()) => {
+                        eprintln!("Using camera /dev/video{idx} ({}x{}, {})", self.width, self.height, self.fourcc);
+                        opened = true;
+                        break;
+                    }
+                    Err(err) => last_err = err,
+                }
+            }
+            if !opened {
+                return Err(last_err);
+            }
+        }
 
         let models_dir = default_models_dir();
         let palm_path = models_dir.join("palm_detection.onnx");
@@ -182,6 +180,42 @@ impl HandTracker {
             }
         }
 
+        Ok(())
+    }
+
+    fn open_device_index(&mut self, dev_idx: usize) -> Result<(), String> {
+        let dev = Device::new(dev_idx)
+            .map_err(|e| format!("Unable to open /dev/video{dev_idx}: {e}"))?;
+        let caps = dev
+            .query_caps()
+            .map_err(|e| format!("Failed to query caps on /dev/video{dev_idx}: {e}"))?;
+        if !caps.capabilities.contains(CapFlags::VIDEO_CAPTURE) {
+            return Err(format!("/dev/video{dev_idx} does not support VIDEO_CAPTURE"));
+        }
+
+        let fmt = dev
+            .format()
+            .map_err(|e| format!("Failed to read V4L2 format on /dev/video{dev_idx}: {e}"))?;
+        let mut req_fmt = fmt;
+        req_fmt.width = self.cfg.width;
+        req_fmt.height = self.cfg.height;
+        let fmt = dev.set_format(&req_fmt).unwrap_or(fmt);
+
+        if !is_supported_fourcc(fmt.fourcc) {
+            return Err(format!(
+                "/dev/video{dev_idx} uses unsupported pixel format {}",
+                fmt.fourcc
+            ));
+        }
+
+        self.width = fmt.width;
+        self.height = fmt.height;
+        self.fourcc = fmt.fourcc;
+
+        let dev_box: &'static mut Device = Box::leak(Box::new(dev));
+        let stream = Stream::with_buffers(dev_box, Type::VideoCapture, 4)
+            .map_err(|e| format!("Failed to create V4L2 mmap stream on /dev/video{dev_idx}: {e}"))?;
+        self.stream = Some(stream);
         Ok(())
     }
 
@@ -492,6 +526,32 @@ fn sample_rgb_bilinear(rgb: &RgbImage, x: f32, y: f32) -> [f32; 3] {
     out
 }
 
+fn parse_video_index(name: &str) -> Option<usize> {
+    name.strip_prefix("video")?.parse::<usize>().ok()
+}
+
+fn discover_video_indices() -> Vec<usize> {
+    let mut indices = Vec::new();
+    if let Ok(entries) = fs::read_dir("/dev") {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(idx) = parse_video_index(name) {
+                    indices.push(idx);
+                }
+            }
+        }
+    }
+    indices.sort_unstable();
+    indices
+}
+
+fn is_supported_fourcc(fourcc: FourCC) -> bool {
+    matches!(
+        &fourcc.repr,
+        b"MJPG" | b"JPEG" | b"RGB3" | b"BGR3" | b"YU12" | b"I420" | b"YUYV"
+    )
+}
+
 fn decode_frame(buf: &[u8], width: u32, height: u32, fourcc: FourCC) -> Option<RgbImage> {
     if &fourcc.repr == b"MJPG" || &fourcc.repr == b"JPEG" {
         return image::load_from_memory(buf).ok().map(|img| img.to_rgb8());
@@ -627,5 +687,15 @@ mod tests {
         left_hand[THUMB_TIP] = [0.90, 0.50, 0.0];
         // Even on the far right of the screen (x=0.8), thumb on right => Left hand (> 0)
         assert!(thumb_side_score(&left_hand, true) > 0.0);
+    }
+
+    #[test]
+    fn parse_video_index_orders_numerically() {
+        let mut list: Vec<usize> = ["video10", "video2", "video0", "media0"]
+            .iter()
+            .filter_map(|n| parse_video_index(n))
+            .collect();
+        list.sort_unstable();
+        assert_eq!(list, vec![0, 2, 10]);
     }
 }
