@@ -40,7 +40,7 @@ Wayland-native Linux service written in **Rust + ONNX Runtime** to control the m
 
 - Linux (Wayland or X11) with `/dev/uinput`
 - Rust toolchain (`cargo` / `rustc`)
-- A webcam (`/dev/video*`, or an Android phone via `scrcpy` + `v4l2loopback`)
+- A camera (`/dev/video*`)
 
 ## Installation & Setup
 
