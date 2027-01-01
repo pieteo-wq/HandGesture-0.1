@@ -107,7 +107,9 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
         let now = start_instant.elapsed().as_secs_f64();
         let action = {
             let mut st = state.lock().unwrap();
-            let act = st.engine.process(frame.landmarks.as_deref(), now);
+            let act = st
+                .engine
+                .process_hands(frame.left.as_deref(), frame.right.as_deref(), now);
             st.last_gesture = act.gesture_name;
             act
         };
@@ -115,7 +117,12 @@ pub fn run_daemon(cfg: AppConfig, preview_enabled: bool) -> Result<(), String> {
         let _ = mouse.apply(&action);
 
         if let Some(win) = preview.as_mut() {
-            if !win.render(&frame.rgb, frame.landmarks.as_deref(), &action) {
+            if !win.render(
+                &frame.rgb,
+                frame.left.as_deref(),
+                frame.right.as_deref(),
+                &action,
+            ) {
                 stop.store(true, Ordering::Relaxed);
             }
         }
